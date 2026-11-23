@@ -57,6 +57,7 @@ pi-polish also gives generic MCP/extension tools compact result summaries, prese
 - Separators ` | ` in low-contrast neutral gray `#5f5f5f`.
 - All text styles prefixed with `\x1b[22;1;` (cancels dim, enables bold highlight).
 - On narrow terminals, the directory, model and context bar each get their own row when they cannot fit together. The title and Git details share a row when possible and otherwise use separate rows. Long individual fields are truncated to the available width; the bar shortens on very narrow screens.
+- Ovis on Windows mirrors a desktop-width grid instead of resizing Pi's terminal. To help its browser wrap at the separators, the wide footer uses nonbreaking spaces in the generated model and progress fields; copying those fields preserves those spaces. The cwd itself is not changed. Very narrow screens can still split a field, and this does not resize the rest of the terminal.
 - Extension statuses are no longer drawn: `ctx.ui.setStatus()` output is dropped.
 
 Model brand logos are drawn from [**Herdr Agent Icons Max**](./fonts/HerdrAgentIconsMax-Regular.ttf) (`U+E1A0`–`U+E1BB`). Install `fonts/HerdrAgentIconsMax-Regular.ttf` and list `Herdr Agent Icons Max` as a terminal fallback — that font carries those codepoints and nothing else, so without it every icon renders as tofu:

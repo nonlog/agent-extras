@@ -367,10 +367,12 @@ function build(footer: any, width: number): string[] {
 	const pressureColor = lerpPressureColor(percent);
 	const countsText = `${formatTokens(used)}/${formatTokens(window)}`;
 
-	const cwdText = `${fg(CWD_COLOR)}${FOLDER} ${cwd}${RESET}`;
+	// shortcut: a mirrored grid folds in the browser; keep generated fields together until per-view resizing exists.
+	const cwdText = `${fg(CWD_COLOR)}${FOLDER}\u00a0${cwd}${RESET}`;
 	const progressPrefix = `${fg(pressureColor)}${DISK}${RESET} `;
 	const progressCounts = `${fg(pressureColor)}${countsText}${RESET}`;
-	const wideLine = `${cwdText}${SEP}${modelText}${SEP}${progressPrefix}${renderBar(16, percent, pressureColor)} ${progressCounts}`;
+	const wideProgress = `${progressPrefix}${renderBar(16, percent, pressureColor)} ${progressCounts}`.replaceAll(" ", "\u00a0");
+	const wideLine = `${cwdText}${SEP}${modelText.replaceAll(" ", "\u00a0")}${SEP}${wideProgress}`;
 	const narrow = visibleWidth(wideLine) > width;
 	let lines: string[];
 	if (narrow) {
