@@ -113,14 +113,14 @@ function sessionTitle(transcriptPath) {
         if (rec && typeof rec.aiTitle === 'string' && rec.aiTitle.trim()) auto = rec.aiTitle.trim();
       }
     }
-  } catch (_) {
+  } catch {
     // Missing or unreadable transcript: no title.
   }
   return custom || auto;
 }
 
 function tryJson(line) {
-  try { return JSON.parse(line); } catch (_) { return null; }
+  try { return JSON.parse(line); } catch { return null; }
 }
 
 // Runtime of the working directory, detected from top-level marker files — the same table and
@@ -202,7 +202,7 @@ function gitSegment(cwd) {
       ['-C', cwd, '--no-optional-locks', 'status', '--porcelain=v1', '--branch'],
       { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
     );
-  } catch (_) {
+  } catch {
     return '';
   }
   const head = String(out).split('\n')[0] ?? '';
@@ -328,7 +328,7 @@ function truncatePath(p, maxCols) {
     return '\u2026' + acc;
   }
   const rest = s.slice(drive.length);
-  const sep = s[2] || '\\';
+  const sep = m ? m[0][2] : '/';
   const parts = rest.split(/[\\/]/).filter(Boolean);
   let tail = '';
   let w = 0;
@@ -350,22 +350,40 @@ function truncatePath(p, maxCols) {
   return drive + '\u2026' + tail;
 }
 
+function fitLine(line, width) {
+  if (visibleWidth(line) <= width) return line;
+  let clipped = '';
+  let remaining = width - 1;
+  const ansi = new RegExp('\u001b\\[[0-9;]*m|[\\s\\S]', 'gu');
+  for (const token of line.match(ansi)) {
+    const cells = token[0] === '\x1b' ? 0 : charWidth(token.codePointAt(0));
+    if (cells > remaining) break;
+    remaining -= cells;
+    clipped += token;
+  }
+  return `${clipped}…${RESET}`;
+}
+
+function singleLine(value) {
+  return String(value).replace(/[\p{Cc}\u2028\u2029]/gu, ' ');
+}
+
 function termColumns() {
   const envCols = Number(process.env.COLUMNS);
-  if (envCols > 0) return envCols;
+  if (Number.isInteger(envCols) && envCols > 0) return envCols;
   if (process.stdout.columns > 0) return process.stdout.columns;
-  if (process.platform === 'win32') {
+  try {
+    const tty = require('node:tty');
+    const fd = fs.openSync(process.platform === 'win32' ? '\\\\.\\CONOUT$' : '/dev/tty', 'r+');
+    let stream;
     try {
-      const tty = require('tty');
-      const fd = fs.openSync('\\\\.\\CONOUT$', 'r+');
-      try {
-        const cols = new tty.WriteStream(fd).columns;
-        if (cols > 0) return cols;
-      } finally {
-        try { fs.closeSync(fd); } catch (_) {}
-      }
-    } catch (_) {}
-  }
+      stream = new tty.WriteStream(fd);
+      return stream.columns || 0;
+    } finally {
+      if (stream) stream.destroy();
+      else fs.closeSync(fd);
+    }
+  } catch {}
   return 0;
 }
 
@@ -389,45 +407,36 @@ function render(j) {
 
   // Row 1: cwd | model + effort | context
   const m = j.model || {};
-  const name = m.display_name || m.id || 'model';
+  const name = singleLine(m.display_name || m.id || 'model');
   const brand = brandOf(m.id, name);
   let modelSeg = fg(brand.color) + brand.glyph + ' ' + name + RESET;
   const level = j.effort && j.effort.level;
   if (level) modelSeg += ' ' + fg(effortColor(level)) + ICON.effort + ' ' + level + RESET;
 
-  // Reserve 4 columns of margin for footer padding/gutter, shrink the 16-cell bar first,
-  // then middle-truncate cwd (`D:\…\leaf`) so a deep path never crowds out model or tokens.
   const cols = termColumns();
-  const width = cols > 0 ? Math.max(20, cols - 4) : 0;
-  let cells = 16;
-  let displayCwd = cwd;
-  if (width > 0) {
-    const fullCtx = contextSegment(j.context_window, 16);
-    const fullWidth = 2 + visibleWidth(cwd) + 3 + visibleWidth(modelSeg) + (fullCtx ? 3 + visibleWidth(fullCtx) : 0);
-    if (fullWidth > width) {
-      const overflow = fullWidth - width;
-      if (fullCtx) {
-        cells = Math.max(0, 16 - overflow);
-        if (cells > 0 && cells < 4) cells = 0;
-      }
-      const nextCtx = contextSegment(j.context_window, cells);
-      const restWidth = 2 + 3 + visibleWidth(modelSeg) + (nextCtx ? 3 + visibleWidth(nextCtx) : 0);
-      const maxCwd = Math.max(12, width - restWidth);
-      if (visibleWidth(cwd) > maxCwd) displayCwd = truncatePath(cwd, maxCwd);
-    }
-  }
-
-  const cwdSeg = C.dir + ICON.folder + ' ' + displayCwd + RESET;
-  const ctxSeg = contextSegment(j.context_window, cells);
-  const row1 = [cwdSeg, modelSeg, ctxSeg].filter(Boolean).join(sep);
-
-  // Row 2: session title | git branch
-  const title = sessionTitle(j.transcript_path);
+  const width = cols ? Math.max(1, cols - 4) : 0;
+  const cwdPrefix = `${C.dir}${ICON.folder} `;
+  const cwdLabel = singleLine(cwd);
+  const ctxSeg = contextSegment(j.context_window, 16);
+  const row1 = [`${cwdPrefix}${cwdLabel}${RESET}`, modelSeg, ctxSeg].filter(Boolean).join(sep);
+  const title = singleLine(sessionTitle(j.transcript_path));
   const titleSeg = title ? fg(AGENT.color) + AGENT.glyph + ' ' + title + RESET : '';
   const gitSeg = gitSegment(cwd);
   const row2 = [titleSeg, gitSeg].filter(Boolean).join(sep);
 
-  return [row1, row2].filter(Boolean).join('\n');
+  if (!width) return [row1, row2].filter(Boolean).join('\n');
+
+  let lines;
+  if (visibleWidth(row1) > width) {
+    const displayCwd = truncatePath(cwdLabel, width - visibleWidth(cwdPrefix));
+    const counts = contextSegment(j.context_window, 0);
+    const cells = Math.min(16, Math.max(0, width - visibleWidth(counts) - 3));
+    lines = [`${cwdPrefix}${displayCwd}${RESET}`, modelSeg,
+      contextSegment(j.context_window, cells), titleSeg, gitSeg];
+  } else {
+    lines = visibleWidth(row2) > width ? [row1, titleSeg, gitSeg] : [row1, row2];
+  }
+  return lines.filter(Boolean).map((line) => fitLine(line, width)).join('\n');
 }
 
 let raw = '';
@@ -435,9 +444,9 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
 process.stdin.on('end', () => {
   let j = {};
-  try { j = JSON.parse(raw || '{}'); } catch (_) { j = {}; }
+  try { j = JSON.parse(raw || '{}'); } catch { j = {}; }
   let out = '';
-  try { out = render(j); } catch (_) { out = ''; }
+  try { out = render(j); } catch { out = ''; }
   process.stdout.write(out + '\n');
 });
 process.stdin.on('error', () => process.stdout.write('\n'));

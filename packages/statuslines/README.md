@@ -1,6 +1,6 @@
 # statuslines
 
-The Claude Code and Droid CLI copies of the status bar that [`pi-polish`](../pi-polish/extensions/footer.ts) draws in Pi. They share the same wide-screen layout, colors and icon set; Pi's footer also wraps on narrow screens:
+The Codex CLI, Claude Code and Droid CLI versions of the status bar that [`pi-polish`](../pi-polish/extensions/footer.ts) draws in Pi share the same wide-screen layout, colors and icon set.
 
 ```
  D:\Workspace\General |  DeepSeek V4.1 Flash ✦ max |  [██████▒▒▒▒▒▒▒▒▒▒] 148k/400k
@@ -9,16 +9,25 @@ The Claude Code and Droid CLI copies of the status bar that [`pi-polish`](../pi-
 
 Line 1 is `cwd | model + thinking level | context bar`. Line 2 is `session title | branch [divergence from upstream] runtime icon`. The divergence bracket is `[↑n]` ahead, `[↓n]` behind, `[↕a/b]` diverged, and is absent when in sync. The runtime icon appears only inside a git repository.
 
-These are standalone Node scripts (no dependencies), not Pi extensions, so they are not listed in the root `package.json`.
+Claude Code and Droid switch to one segment per row if the first row does not fit. Long labels are clipped, and the context bar shrinks to make room for the token counts. For these two scripts, set `COLUMNS` only to override automatic terminal width detection. Codex wraps groups of segments in its own TUI, so it can use the frontend width even when the MCP provider runs in a separate process.
 
 | Script | Host | Notes |
 |---|---|---|
+| [`codex/statusline.mjs`](./codex/statusline.mjs) | Codex CLI 0.171.0+ | Reads the current thread snapshot over stdio MCP |
 | [`claude-code/statusline.js`](./claude-code/statusline.js) | Claude Code | Reads the statusLine JSON payload from stdin |
 | [`droid/statusline.js`](./droid/statusline.js) | Droid CLI | Looks up the model's context window in `~/.factory/settings.json` `customModels` |
 
 ## Install
 
 Copy the script, then point the host at it.
+
+Codex CLI with Node.js 20 or newer. Register the script, enable **Custom status line** in `/experimental`, then restart Codex and select **Pi-style status line** under `/statusline` → **Choose a status line provider**.
+
+```sh
+codex mcp add codex-statusline -- node /absolute/path/to/statusline.mjs
+```
+
+Set `fullscreen_transcript = true` under `[tui]` in Codex `config.toml`. Codex 0.172 allows at most two footer rows in inline mode and up to four in fullscreen mode, depending on the available height. Short segments may still share a row.
 
 Claude Code, `~/.claude/settings.json`:
 
@@ -29,7 +38,7 @@ Claude Code, `~/.claude/settings.json`:
 Droid, `~/.factory/settings.json`:
 
 ```json
-"statusLine": { "type": "command", "command": "node /path/to/.factory/statusline.js", "maxRows": 2 }
+"statusLine": { "type": "command", "command": "node /path/to/.factory/statusline.js", "maxRows": 5 }
 ```
 
 ## Font requirements

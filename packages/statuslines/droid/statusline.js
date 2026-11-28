@@ -5,6 +5,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { stripVTControlCharacters } = require('node:util');
 
 // Palette copied from ~/.config/ccstatusline/settings.json (colorLevel 2 = ansi256).
 // ccstatusline's own ANSI codes: yellow 178, brightGreen 155, separator 59.
@@ -13,12 +14,12 @@ const path = require('path');
 const B = '\x1b[22;';
 const C = {
   reset: '\x1b[0m',
-  dir: B + '38;5;178m',
-  title: B + '38;2;238;238;238m', // Factory Droid 规范白 #eeeeee (dark surface 标配，标题与图标同色)
-  git: B + '38;5;155m',
+  dir: `${B}38;5;178m`,
+  title: `${B}38;2;238;238;238m`, // Factory Droid 规范白 #eeeeee (dark surface 标配，标题与图标同色)
+  git: `${B}38;5;155m`,
   sep: '\x1b[22;38;5;59m',
-  ok: B + '38;2;74;222;128m',   // #4ade80 ahead
-  warn: B + '38;2;251;191;36m', // #fbbf24 behind / diverged
+  ok: `${B}38;2;74;222;128m`,   // #4ade80 ahead
+  warn: `${B}38;2;251;191;36m`, // #fbbf24 behind / diverged
 };
 
 const ICON = {
@@ -64,7 +65,7 @@ const BRAND = [
 
 // Unknown brands fall back to the Nerd Font brain glyph in a neutral tone.
 function brandOf(modelId, displayName) {
-  const hay = (modelId || '') + ' ' + (displayName || '');
+  const hay = `${modelId || ''} ${displayName || ''}`;
   for (const [re, glyph, color] of BRAND) if (re.test(hay)) return { glyph, color };
   return { glyph: '\u{f09d1}', color: '#9ca3af' };
 }
@@ -92,8 +93,8 @@ function effortColor(level) {
 // Mirrors ccstatusline's formatTokens(count, {}, 0): integer k, M above 1e6.
 function fmtTokens(n) {
   if (typeof n !== 'number' || !isFinite(n) || n < 0) return '';
-  if (n >= 1e6) return Math.round(n / 1e6) + 'M';
-  if (n >= 1000) return Math.round(n / 1000) + 'k';
+  if (n >= 1e6) return `${Math.round(n / 1e6)}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
   return String(n);
 }
 
@@ -101,7 +102,7 @@ function readJson(p) {
   if (!p) return null;
   try {
     return JSON.parse(fs.readFileSync(p, 'utf8'));
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -217,7 +218,7 @@ function gitSegment(cwd) {
       ['-C', cwd, '--no-optional-locks', 'status', '--porcelain=v1', '--branch'],
       { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
     );
-  } catch (_) {
+  } catch {
     return '';
   }
   const head = String(out).split('\n')[0] ?? '';
@@ -226,26 +227,26 @@ function gitSegment(cwd) {
   let seg;
   if (rest.startsWith('HEAD (no branch)')) {
     // Detached HEAD has no upstream to compare against.
-    seg = C.git + ICON.git + ' detached' + C.reset;
+    seg = `${C.git}${ICON.git} detached${C.reset}`;
   } else {
     // A repository with no commits yet reports "No commits yet on <branch>" instead of a ref.
     const noCommits = /^No commits yet on (\S+?)(?:\.\.\.|\s|$)/.exec(rest);
     if (noCommits) {
-      seg = C.git + ICON.git + ' ' + noCommits[1] + C.reset;
+      seg = `${C.git}${ICON.git} ${noCommits[1]}${C.reset}`;
     } else {
       const m = /^\S+?\.\.\.\S+?(?:\s+\[(.*)\])?$/.exec(rest);
       const branch = m ? rest.slice(0, rest.indexOf('...')) : rest.split(' ')[0];
-      seg = C.git + ICON.git + ' ' + branch + C.reset;
+      seg = `${C.git}${ICON.git} ${branch}${C.reset}`;
       const ahead = Number(m?.[1]?.match(/\bahead (\d+)\b/)?.[1] ?? 0);
       const behind = Number(m?.[1]?.match(/\bbehind (\d+)\b/)?.[1] ?? 0);
-      if (ahead > 0 && behind > 0) seg += ' ' + C.sep + '[' + C.reset + C.warn + '\u2195' + ahead + '/' + behind + C.reset + C.sep + ']' + C.reset;
-      else if (ahead > 0) seg += ' ' + C.sep + '[' + C.reset + C.ok + '\u2191' + ahead + C.reset + C.sep + ']' + C.reset;
-      else if (behind > 0) seg += ' ' + C.sep + '[' + C.reset + C.warn + '\u2193' + behind + C.reset + C.sep + ']' + C.reset;
+      if (ahead > 0 && behind > 0) seg += ` ${C.sep}[${C.reset}${C.warn}↕${ahead}/${behind}${C.reset}${C.sep}]${C.reset}`;
+      else if (ahead > 0) seg += ` ${C.sep}[${C.reset}${C.ok}↑${ahead}${C.reset}${C.sep}]${C.reset}`;
+      else if (behind > 0) seg += ` ${C.sep}[${C.reset}${C.warn}↓${behind}${C.reset}${C.sep}]${C.reset}`;
     }
   }
   // The runtime only appears where there is a branch for it to sit next to.
   const runtime = runtimeSegment(cwd);
-  return runtime ? seg + ' ' + runtime : seg;
+  return runtime ? `${seg} ${runtime}` : seg;
 }
 
 
@@ -269,7 +270,7 @@ function sessionTitle(j) {
     } finally {
       fs.closeSync(fd);
     }
-  } catch (_) {
+  } catch {
     // Missing, truncated, or non-JSON head: fall through to no title.
   }
   return '';
@@ -300,7 +301,7 @@ function contextColor(pct) {
     g = lerp(cYellow[1], cRed[1], t);
     b = lerp(cYellow[2], cRed[2], t);
   }
-  return B + '38;2;' + r + ';' + g + ';' + b + 'm';
+  return `${B}38;2;${r};${g};${b}m`;
 }
 
 function charWidth(cp) {
@@ -326,7 +327,7 @@ function charWidth(cp) {
 }
 
 function visibleWidth(str) {
-  const plain = String(str).replace(/\x1b\[[0-9;]*m/g, '');
+  const plain = stripVTControlCharacters(String(str));
   let w = 0;
   for (const ch of plain) w += charWidth(ch.codePointAt(0));
   return w;
@@ -348,10 +349,10 @@ function truncatePath(p, maxCols) {
       acc = ch + acc;
       w += cw;
     }
-    return '\u2026' + acc;
+    return `…${acc}`;
   }
   const rest = s.slice(drive.length);
-  const sep = s[2] || '\\';
+  const sep = m ? m[0][2] : '/';
   const parts = rest.split(/[\\/]/).filter(Boolean);
   let tail = '';
   let w = 0;
@@ -370,25 +371,43 @@ function truncatePath(p, maxCols) {
       w += cw;
     }
   }
-  return drive + '\u2026' + tail;
+  return `${drive}…${tail}`;
+}
+
+function fitLine(line, width) {
+  if (visibleWidth(line) <= width) return line;
+  let clipped = '';
+  let remaining = width - 1;
+  const ansi = new RegExp('\u001b\\[[0-9;]*m|[\\s\\S]', 'gu');
+  for (const token of line.match(ansi)) {
+    const cells = token[0] === '\x1b' ? 0 : charWidth(token.codePointAt(0));
+    if (cells > remaining) break;
+    remaining -= cells;
+    clipped += token;
+  }
+  return `${clipped}…${C.reset}`;
+}
+
+function singleLine(value) {
+  return String(value).replace(/[\p{Cc}\u2028\u2029]/gu, ' ');
 }
 
 function termColumns() {
   const envCols = Number(process.env.COLUMNS);
-  if (envCols > 0) return envCols;
+  if (Number.isInteger(envCols) && envCols > 0) return envCols;
   if (process.stdout.columns > 0) return process.stdout.columns;
-  if (process.platform === 'win32') {
+  try {
+    const tty = require('node:tty');
+    const fd = fs.openSync(process.platform === 'win32' ? '\\\\.\\CONOUT$' : '/dev/tty', 'r+');
+    let stream;
     try {
-      const tty = require('tty');
-      const fd = fs.openSync('\\\\.\\CONOUT$', 'r+');
-      try {
-        const cols = new tty.WriteStream(fd).columns;
-        if (cols > 0) return cols;
-      } finally {
-        try { fs.closeSync(fd); } catch (_) {}
-      }
-    } catch (_) {}
-  }
+      stream = new tty.WriteStream(fd);
+      return stream.columns || 0;
+    } finally {
+      if (stream) stream.destroy();
+      else fs.closeSync(fd);
+    }
+  } catch {}
   return 0;
 }
 
@@ -406,65 +425,55 @@ function contextSegment(ctx, modelId, settings, cells = 16) {
   if (used === null || used <= 0 || !total) return '';
 
   const pct = Math.max(0, Math.min(100, (used / total) * 100));
-  const counts = fmtTokens(used) + '/' + fmtTokens(total);
+  const counts = `${fmtTokens(used)}/${fmtTokens(total)}`;
   if (cells <= 0) {
-    return contextColor(pct) + ICON.ctx + ' ' + counts + C.reset;
+    return `${contextColor(pct)}${ICON.ctx} ${counts}${C.reset}`;
   }
   const filled = Math.round((pct / 100) * cells);
-  const bar = '[' + '\u2588'.repeat(filled) + '\u2592'.repeat(cells - filled) + ']';
-  const text = bar + ' ' + counts;
+  const bar = `[${'█'.repeat(filled)}${'▒'.repeat(cells - filled)}]`;
 
-  return contextColor(pct) + ICON.ctx + ' ' + text + C.reset;
+  return `${contextColor(pct)}${ICON.ctx} ${bar} ${counts}${C.reset}`;
 }
 
 function render(j) {
   const cwd = j.cwd || (j.workspace && j.workspace.current_dir) || process.cwd();
-  const sep = C.sep + ' | ' + C.reset;
+  const sep = `${C.sep} | ${C.reset}`;
 
   // Row 1: cwd | model | progress
   const m = j.model || {};
-  const name = m.display_name || m.id || 'model';
+  const name = singleLine(m.display_name || m.id || 'model');
   const brand = brandOf(m.id, name);
-  let modelSeg = fg(brand.color) + brand.glyph + ' ' + name + C.reset;
+  let modelSeg = `${fg(brand.color)}${brand.glyph} ${name}${C.reset}`;
   if (m.reasoning_effort) {
     const eff = String(m.reasoning_effort);
-    modelSeg += ' ' + fg(effortColor(eff)) + ICON.effort + ' ' + eff + C.reset;
+    modelSeg += ` ${fg(effortColor(eff))}${ICON.effort} ${eff}${C.reset}`;
   }
 
   const settings = readJson(settingsPath());
-  // Reserve 4 columns of margin for footer padding/gutter, shrink the 16-cell bar first,
-  // then middle-truncate cwd (`D:\…\leaf`) so a deep path never crowds out model or tokens.
   const cols = termColumns();
-  const width = cols > 0 ? Math.max(20, cols - 4) : 0;
-  let cells = 16;
-  let displayCwd = cwd;
-  if (width > 0) {
-    const fullCtx = contextSegment(j.context, m.id, settings, 16);
-    const fullWidth = 2 + visibleWidth(cwd) + 3 + visibleWidth(modelSeg) + (fullCtx ? 3 + visibleWidth(fullCtx) : 0);
-    if (fullWidth > width) {
-      const overflow = fullWidth - width;
-      if (fullCtx) {
-        cells = Math.max(0, 16 - overflow);
-        if (cells > 0 && cells < 4) cells = 0;
-      }
-      const nextCtx = contextSegment(j.context, m.id, settings, cells);
-      const restWidth = 2 + 3 + visibleWidth(modelSeg) + (nextCtx ? 3 + visibleWidth(nextCtx) : 0);
-      const maxCwd = Math.max(12, width - restWidth);
-      if (visibleWidth(cwd) > maxCwd) displayCwd = truncatePath(cwd, maxCwd);
-    }
-  }
-
-  const cwdSeg = C.dir + ICON.folder + ' ' + displayCwd + C.reset;
-  const ctxSeg = contextSegment(j.context, m.id, settings, cells);
-  const row1 = [cwdSeg, modelSeg, ctxSeg].filter(Boolean).join(sep);
-
-  // Row 2: session title | git info + status | tech stack
-  const title = sessionTitle(j);
-  const titleSeg = title ? C.title + ICON.agent + ' ' + title + C.reset : '';
+  const width = cols ? Math.max(1, cols - 4) : 0;
+  const cwdPrefix = `${C.dir}${ICON.folder} `;
+  const cwdLabel = singleLine(cwd);
+  const ctxSeg = contextSegment(j.context, m.id, settings, 16);
+  const row1 = [`${cwdPrefix}${cwdLabel}${C.reset}`, modelSeg, ctxSeg].filter(Boolean).join(sep);
+  const title = singleLine(sessionTitle(j));
+  const titleSeg = title ? `${C.title}${ICON.agent} ${title}${C.reset}` : '';
   const gitSeg = gitSegment(cwd);
   const row2 = [titleSeg, gitSeg].filter(Boolean).join(sep);
 
-  return [row1, row2].filter(Boolean).join('\n');
+  if (!width) return [row1, row2].filter(Boolean).join('\n');
+
+  let lines;
+  if (visibleWidth(row1) > width) {
+    const displayCwd = truncatePath(cwdLabel, width - visibleWidth(cwdPrefix));
+    const counts = contextSegment(j.context, m.id, settings, 0);
+    const cells = Math.min(16, Math.max(0, width - visibleWidth(counts) - 3));
+    lines = [`${cwdPrefix}${displayCwd}${C.reset}`, modelSeg,
+      contextSegment(j.context, m.id, settings, cells), titleSeg, gitSeg];
+  } else {
+    lines = visibleWidth(row2) > width ? [row1, titleSeg, gitSeg] : [row1, row2];
+  }
+  return lines.filter(Boolean).map((line) => fitLine(line, width)).join('\n');
 }
 
 let raw = '';
@@ -472,9 +481,9 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
 process.stdin.on('end', () => {
   let j = {};
-  try { j = JSON.parse(raw || '{}'); } catch (_) { j = {}; }
+  try { j = JSON.parse(raw || '{}'); } catch { j = {}; }
   let out = '';
-  try { out = render(j); } catch (_) { out = ''; }
-  process.stdout.write(out + '\n');
+  try { out = render(j); } catch { out = ''; }
+  process.stdout.write(`${out}\n`);
 });
 process.stdin.on('error', () => process.stdout.write('\n'));

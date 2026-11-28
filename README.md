@@ -1,6 +1,6 @@
 # agent-extras
 
-Extensions and scripts for coding agents, kept in one place: Pi extensions (installable from a single source), shared Windows 11 CLI completion/attention notifications, and standalone status bar scripts for Claude Code and Droid CLI.
+Extensions and scripts for coding agents, kept in one place: Pi extensions (installable from a single source), shared Windows 11 CLI completion/attention notifications, and standalone status bar scripts for Codex CLI, Claude Code, and Droid CLI.
 
 ```bash
 pi install git:github.com/nonlog/agent-extras
@@ -18,7 +18,7 @@ The root `package.json` declares every Pi extension under `pi.extensions` (inclu
 | [`packages/pi-model-prompts`](./packages/pi-model-prompts) | Selects a local private instruction section by exact provider/model ID while retaining Pi's runtime instructions | nonlog |
 | [`packages/pi-auto-session-title`](./packages/pi-auto-session-title) | Automatically names unnamed Pi sessions from the first substantive prompt via `ctx.modelRegistry.complete()` and `pi.setSessionName()`, plus `/retitle` | nonlog |
 | [`packages/windows-cli-notify`](./packages/windows-cli-notify) | Shared Windows 11 toast notifications (completion & attention/questions) for Codex CLI, Claude Code, Factory Droid, and Pi | nonlog |
-| [`packages/statuslines`](./packages/statuslines) | The same two-line status bar for Claude Code and Droid CLI, as standalone Node scripts (the Pi version lives in pi-polish) | nonlog |
+| [`packages/statuslines`](./packages/statuslines) | The same two-line status bar for Codex CLI, Claude Code, and Droid CLI, as standalone Node scripts (the Pi version lives in pi-polish) | nonlog |
 | [`fonts/HerdrAgentIconsMax-Regular.ttf`](./fonts/HerdrAgentIconsMax-Regular.ttf) | Private-use icon font (`U+E1A0`–`U+E1BB`) carrying the model and agent brand logos used by the status bars | [`hhdebb/herdr-radar`](https://github.com/qintmb/herdr-icon-agent-ui) ([notices](./fonts/THIRD_PARTY_NOTICES.md)) |
 
 ### pi-polish patches
