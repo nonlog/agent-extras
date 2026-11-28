@@ -368,11 +368,16 @@ function build(footer: any, width: number): string[] {
 	const countsText = `${formatTokens(used)}/${formatTokens(window)}`;
 
 	// shortcut: a mirrored grid folds in the browser; keep generated fields together until per-view resizing exists.
-	const cwdText = `${fg(CWD_COLOR)}${FOLDER}\u00a0${cwd}${RESET}`;
+	// Keep an ordinary space immediately after Nerd Font / PUA icons so Tern can span them across two cells.
+	const cwdText = `${fg(CWD_COLOR)}${FOLDER} ${cwd}${RESET}`;
 	const progressPrefix = `${fg(pressureColor)}${DISK}${RESET} `;
 	const progressCounts = `${fg(pressureColor)}${countsText}${RESET}`;
-	const wideProgress = `${progressPrefix}${renderBar(16, percent, pressureColor)} ${progressCounts}`.replaceAll(" ", "\u00a0");
-	const wideLine = `${cwdText}${SEP}${modelText.replaceAll(" ", "\u00a0")}${SEP}${wideProgress}`;
+	const wideProgress = `${progressPrefix}${renderBar(16, percent, pressureColor)}\u00a0${progressCounts}`;
+	const wideModel = modelText
+		.replaceAll(" ", "\u00a0")
+		.replace(`${brand.icon}\u00a0`, `${brand.icon} `)
+		.replace(`${THINKING}\u00a0`, `${THINKING} `);
+	const wideLine = `${cwdText}${SEP}${wideModel}${SEP}${wideProgress}`;
 	const narrow = visibleWidth(wideLine) > width;
 	let lines: string[];
 	if (narrow) {

@@ -184,16 +184,14 @@ test("footer wraps cwd, model and progress only when their full row no longer fi
 	assert.match(plain(wrapped.slice(3)), /测试会话.*main/);
 });
 
-test("wide footer keeps model and progress together for mirrored browser wrapping", () => {
+test("wide footer keeps model and progress together for mirrored browser wrapping and keeps spaces after icons", () => {
 	const footer = makeFooter({ cwd: "D:\\My Projects\\Example", branch: null });
 	const wide = plain([footer.render(200)[0]]);
 	const sections = wide.split(" | ");
 	assert.equal(sections.length, 3);
-	assert.equal(sections[0], "\uf07b\u00a0D:\\My Projects\\Example");
-	assert.match(sections[1], /DeepSeek\u00a0V4\.1\u00a0Flash\u00a0.*\u00a0high/);
-	assert.doesNotMatch(sections[1], / /);
-	assert.doesNotMatch(sections[2], / /);
-	assert.match(sections[2], /\[█{12}▒{4}\]\u00a0300k\/400k/);
+	assert.equal(sections[0], "\uf07b D:\\My Projects\\Example");
+	assert.match(sections[1], /^\ue1ad DeepSeek\u00a0V4\.1\u00a0Flash\u00a0\uec10 high$/);
+	assert.match(sections[2], /^\uf1c0 \[█{12}▒{4}\]\u00a0300k\/400k$/);
 	assert.equal(visibleWidth(wide), visibleWidth(wide.replaceAll("\u00a0", " ")));
 });
 
