@@ -1,7 +1,8 @@
-import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { closeSync, existsSync, openSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { WriteStream } from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
 const name = 'codex-statusline';
@@ -154,7 +155,19 @@ function gitLine({ branch, ahead, behind, runtime }) {
   return children;
 }
 
-export function render(state, git) {
+function segmentWidth(parts) {
+  let width = 0;
+  // shortcut: approximate uncommon grapheme widths; use a terminal-width library if exact widths are required.
+  const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
+  for (const part of parts) {
+    for (const ch of part.children[0]) {
+      if (!/\p{Mark}/u.test(ch)) width += wide.test(ch) ? 2 : 1;
+    }
+  }
+  return width;
+}
+
+export function render(state, git, columns = 0) {
   const thread = state?.thread;
   if (!thread) return null;
   const cwd = clean(thread.workspace?.cwd);
@@ -177,14 +190,25 @@ export function render(state, git) {
   const title = clean(thread.name);
   const titleSeg = title ? [text(codexGreen, `\ue1a1 ${title}`)] : [];
   const gitSeg = git?.branch ? gitLine(git) : [];
-  // The MCP host may be separate from the TUI. Let Codex use its actual viewport.
+  const main = [dirSeg, modelSeg, ctxSeg].filter((parts) => parts.length);
+  const details = [titleSeg, gitSeg].filter((parts) => parts.length);
+  if (columns > 0) {
+    const width = Math.max(1, columns - 4);
+    const join = (parts) => parts.flatMap((part, i) => i ? [text(separator, ' | '), ...part] : part);
+    const primary = join(main);
+    const secondary = join(details);
+    let lines = [primary, secondary];
+    if (segmentWidth(primary) > width) lines = [...main, ...details];
+    else if (segmentWidth(secondary) > width) lines = [primary, ...details];
+    return { type: 'text', children: lines.filter((parts) => parts.length)
+      .flatMap((parts, i) => i ? ['\n', ...parts] : parts) };
+  }
+
+  // Remote or detached MCP hosts have no reliable viewport; let the TUI wrap the segments.
   const wrap = (gap, children) => ({ type: 'row', props: { gap, wrap: 'wrap' }, children });
-  const segment = (children) => children.length ? { type: 'text', children } : null;
+  const wrapGroup = (parts) => wrap(3, parts.map((children) => ({ type: 'text', children })));
   // A gap wider than the viewport keeps the two groups on separate rows.
-  return wrap(65_535, [
-    wrap(3, [segment(dirSeg), segment(modelSeg), segment(ctxSeg)]),
-    titleSeg.length || gitSeg.length ? wrap(3, [segment(titleSeg), segment(gitSeg)]) : null,
-  ]);
+  return wrap(65_535, [wrapGroup(main), details.length ? wrapGroup(details) : null]);
 }
 
 const tool = {
@@ -196,7 +220,7 @@ const tool = {
   _meta: { 'openai/ui': { entrypoints: [{ type: 'statusline', resourceUri: uri }] } },
 };
 
-export function reply(request) {
+export function reply(request, columns = 0) {
   const id = request?.id ?? null;
   const result = (value) => ({ jsonrpc: '2.0', id, result: value });
   const error = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
@@ -219,13 +243,103 @@ export function reply(request) {
       const state = params._meta?.['com.openai/codex-statusline-state'];
       const cwd = state?.thread?.workspace?.cwd;
       const git = typeof cwd === 'string' && !cwd.includes('\0') ? gitStatus(cwd) : null;
-      return result({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(render(state, git)) }] });
+      return result({ contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(render(state, git, columns)) }] });
     }
     default: return error(-32601, 'Method not found');
   }
 }
 
+// The Windows MCP process can have its own hidden console. Read its Codex parent's viewport.
+const consoleProbe = String.raw`$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$target = [uint32]$env:CODEX_STATUSLINE_TUI_PID
+$parent = Get-CimInstance Win32_Process -Filter "ProcessId=$target"
+if ($parent.Name -ne 'codex.exe' -or !$parent.CommandLine -or $parent.CommandLine -match '(?:^|\s)app-server(?:\s|$)') { exit }
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class StatuslineConsole {
+  [StructLayout(LayoutKind.Sequential)] struct COORD { public short X,Y; }
+  [StructLayout(LayoutKind.Sequential)] struct SMALL_RECT { public short Left,Top,Right,Bottom; }
+  [StructLayout(LayoutKind.Sequential)] struct INFO { public COORD Size,CursorPosition; public ushort Attributes; public SMALL_RECT Window; public COORD MaximumWindowSize; }
+  [DllImport("kernel32.dll")] static extern bool FreeConsole();
+  [DllImport("kernel32.dll")] static extern bool AttachConsole(uint pid);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFile(string name,uint access,uint share,IntPtr sa,uint mode,uint flags,IntPtr template);
+  [DllImport("kernel32.dll")] static extern bool GetConsoleScreenBufferInfo(IntPtr handle,out INFO info);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  public static int Width(uint pid) {
+    FreeConsole();
+    if (!AttachConsole(pid)) return 0;
+    IntPtr h = CreateFile("CONOUT$",0x80000000,3,IntPtr.Zero,3,0,IntPtr.Zero);
+    try { INFO i; return GetConsoleScreenBufferInfo(h,out i) ? i.Window.Right-i.Window.Left+1 : 0; }
+    finally { if (h.ToInt64()!=-1) CloseHandle(h); FreeConsole(); }
+  }
+}
+'@
+[Console]::WriteLine('ready')
+while ($null -ne [Console]::ReadLine()) {
+  [Console]::WriteLine([StatuslineConsole]::Width($target))
+}`;
+
+function terminalWidth() {
+  if (process.platform !== 'win32') {
+    return {
+      read() {
+        let fd;
+        let stream;
+        try {
+          fd = openSync('/dev/tty', 'r+');
+          stream = new WriteStream(fd);
+          return stream.columns || 0;
+        } catch {
+          return 0;
+        } finally {
+          if (stream) stream.destroy();
+          else if (fd !== undefined) closeSync(fd);
+        }
+      },
+    };
+  }
+
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32',
+    'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from(consoleProbe, 'utf16le').toString('base64')], {
+    env: { ...process.env, CODEX_STATUSLINE_TUI_PID: String(process.ppid) },
+    windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  let ready = false;
+  let pending;
+  const unavailable = () => {
+    ready = false;
+    pending?.(0);
+  };
+  child.on('error', unavailable);
+  child.on('close', unavailable);
+  child.stdin.on('error', unavailable);
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    if (line === 'ready') ready = true;
+    else pending?.(Number(line) || 0);
+  });
+  return {
+    read() {
+      if (!ready || pending) return 0;
+      return new Promise((resolve) => {
+        const timeout = setTimeout(() => resolve(0), 150);
+        pending = (cols) => {
+          clearTimeout(timeout);
+          pending = undefined;
+          resolve(cols);
+        };
+        child.stdin.write('\n');
+      });
+    },
+    close: () => child.kill(),
+  };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  let width;
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     let request;
     try {
@@ -234,7 +348,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`);
       continue;
     }
-    const response = reply(request);
+    const readsFooter = request?.method === 'resources/read' && request.params?.uri === uri;
+    if (readsFooter) width ??= terminalWidth();
+    const response = reply(request, readsFooter ? await width.read() : 0);
     if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
   }
+  width?.close?.();
 }

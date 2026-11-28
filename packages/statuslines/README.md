@@ -9,7 +9,7 @@ The Codex CLI, Claude Code and Droid CLI versions of the status bar that [`pi-po
 
 Line 1 is `cwd | model + thinking level | context bar`. Line 2 is `session title | branch [divergence from upstream] runtime icon`. The divergence bracket is `[↑n]` ahead, `[↓n]` behind, `[↕a/b]` diverged, and is absent when in sync. The runtime icon appears only inside a git repository.
 
-Claude Code and Droid switch to one segment per row if the first row does not fit. Long labels are clipped, and the context bar shrinks to make room for the token counts. For these two scripts, set `COLUMNS` only to override automatic terminal width detection. Codex wraps groups of segments in its own TUI, so it can use the frontend width even when the MCP provider runs in a separate process.
+Claude Code and Droid switch to one segment per row if the first row does not fit. Long labels are clipped, and the context bar shrinks to make room for the token counts. For these two scripts, set `COLUMNS` only to override automatic terminal width detection. When the local terminal width is available, Codex uses `|` only between segments that share a row. When the provider cannot see the frontend terminal (for example, with a remote app server), Codex wraps segments in its own TUI without `|` separators.
 
 | Script | Host | Notes |
 |---|---|---|

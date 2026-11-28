@@ -38,6 +38,7 @@ for (const agent of ['claude-code', 'droid']) {
     assert.match(wide[1], /移动端 测试.* \| .*mobile-test/u);
     const phone = render(36);
     assert.equal(phone.length, 5);
+    assert.doesNotMatch(phone.join('\n'), /\|/u);
     assert.ok(phone[0].endsWith(path.basename(cwd)));
     assert.match(phone[1], /Fixture model.*high/u);
     assert.match(phone[2], /\[[█▒]{16}\] 148k\/400k/u);

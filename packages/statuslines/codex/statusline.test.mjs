@@ -31,6 +31,26 @@ test('groups the desktop rows into segments that Codex can wrap independently', 
   assert.match(plain(render({ thread: longPath }, git).children[0].children[0]), /^\uf07b ….*\\General$/u);
 });
 
+test('uses pipes inline, removes them on rows that split, and restores them after resize', () => {
+  const git = { branch: 'main' };
+  const wide = plain(render({ thread }, git, 148));
+  assert.equal(wide.split('\n').length, 2);
+  assert.deepEqual(wide.split('\n').map((line) => line.split(' | ').length), [3, 2]);
+
+  const narrow = plain(render({ thread }, git, 39));
+  assert.deepEqual(narrow.split('\n'), [
+    '\uf07b D:\\Workspace\\General',
+    '\ue1af GPT-6.2 Sol \uec10 high',
+    '\uf1c0 [██████▒▒▒▒▒▒▒▒▒▒] 148k/400k',
+    '\ue1a1 检查状态栏 测试',
+    '\ue725 main',
+  ]);
+  const longTitle = { ...thread, name: '双宽'.repeat(20) };
+  const partial = plain(render({ thread: longTitle }, git, 88)).split('\n');
+  assert.deepEqual(partial.map((line) => line.split(' | ').length), [3, 1, 1]);
+  assert.equal(plain(render({ thread }, git, 148)), wide);
+});
+
 test('discovers the footer and handles a fresh thread without usage or a title', () => {
   const request = (method, params) => reply({ jsonrpc: '2.0', id: 1, method, params });
   const [tool] = request('tools/list').result.tools;
@@ -42,7 +62,7 @@ test('discovers the footer and handles a fresh thread without usage or a title',
   assert.equal(resource.mimeType, 'application/json');
   const [main, details] = JSON.parse(resource.text).children;
   assert.deepEqual(main.children.map(plain), [
-    '', '\ue1af GPT-6.2 Sol \uec10 high', '\uf1c0 [▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒] –/–',
+    '\ue1af GPT-6.2 Sol \uec10 high', '\uf1c0 [▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒] –/–',
   ]);
   assert.equal(details, null);
   assert.equal(request('resources/read', { uri: 'ui://unrelated' }).error.code, -32602);
