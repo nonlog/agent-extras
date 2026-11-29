@@ -1,6 +1,6 @@
-// Registers a lightweight `update_topic(title, summary)` progress-reporting tool
-// modeled after Gemini CLI's Topic Updates so models that stay silent during tool
-// loops (Gemini 4, DeepSeek, Muse, Claude) report concise phase progress cleanly.
+// Registers a lightweight `update_topic(summary)` Codex-style commentary tool
+// so models that stay silent during tool loops (Gemini 4, DeepSeek, Muse, Claude)
+// emit concise, high-signal delta updates without redundant headers or filler.
 // Adapted for both native Pi TUI and Tern/tpi (`tern-agents-ui`).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
@@ -9,16 +9,13 @@ const TOPIC_PARAMETERS = {
   type: "object",
   additionalProperties: false,
   properties: {
-    title: {
-      type: "string",
-      description: "Short phase title in the user's language (3-12 words), e.g. '定位 Helium 配置问题'.",
-    },
     summary: {
       type: "string",
-      description: "Concise 1-2 sentence progress update covering what was found and what you are doing next.",
+      description:
+        "One crisp Codex-style sentence in the user's language stating the concrete finding/root cause just confirmed and the immediate next step. Never restate a plan or repeat what you are still searching.",
     },
   },
-  required: ["title", "summary"],
+  required: ["summary"],
 } as const
 
 export default function (pi: ExtensionAPI) {
@@ -26,18 +23,19 @@ export default function (pi: ExtensionAPI) {
     name: "update_topic",
     label: "Progress",
     description:
-      "Publish a brief phase progress update to the user during multi-step work (title + 1-2 sentence summary). " +
-      "Call at the start of a multi-step task, when transitioning phases (every 3-6 tool calls), or on unexpected blockers. " +
-      "Skip if you already wrote a brief visible progress note in text in the same turn.",
+      "Emit a single concise Codex-style progress sentence ({summary}) during multi-step work. " +
+      "Call ONLY when you have a concrete new finding/root cause, right before a non-trivial edit/command, or on a real blocker. " +
+      "NEVER call on a fixed step count, NEVER repeat what you are still searching/checking without new facts, and skip if you already wrote visible text in this turn.",
     promptSnippet:
-      "Report concise phase progress ({title, summary}) on multi-step tasks (start, phase changes, or every 3-6 tool calls).",
+      "Emit 1 concise Codex-style sentence ({summary}) ONLY on concrete new findings, before edits, or on blockers; never repeat plans.",
     parameters: TOPIC_PARAMETERS as any,
     async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
       const title = typeof params?.title === "string" ? params.title.trim() : ""
       const summary = typeof params?.summary === "string" ? params.summary.trim() : ""
-      if (title) {
+      const status = title || (summary.length > 48 ? summary.slice(0, 48) + "…" : summary)
+      if (status) {
         try {
-          ctx?.ui?.setStatus?.("topic", title)
+          ctx?.ui?.setStatus?.("topic", status)
         } catch {}
       }
       return {
@@ -48,8 +46,8 @@ export default function (pi: ExtensionAPI) {
     renderCall(args: any, theme: any) {
       const title = typeof args?.title === "string" ? args.title.trim() : ""
       const summary = typeof args?.summary === "string" ? args.summary.trim() : ""
-      const head = title ? (theme?.bold ? theme.bold(title) : title) : "Progress"
-      const text = summary ? `${head}\n${summary}` : head
+      const head = title ? (theme?.bold ? theme.bold(title) : title) : ""
+      const text = head && summary ? `${head}\n${summary}` : (summary || head || "Progress")
       return {
         render: () => [text],
         invalidate: () => {},
