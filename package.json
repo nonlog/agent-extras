@@ -30,7 +30,8 @@
       "./packages/pi-spinner-verbs/extensions/spinner-verbs",
       "./packages/pi-model-prompts/extensions/model-prompts.js",
       "./packages/pi-auto-session-title/extensions/auto-session-title.ts",
-      "./packages/windows-cli-notify/adapters/pi-windows-notify.ts"
+      "./packages/windows-cli-notify/adapters/pi-windows-notify.ts",
+      "./packages/pi-update-topic/extensions/update-topic.ts"
     ]
   },
   "dependencies": {

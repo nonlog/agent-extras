@@ -1,0 +1,16 @@
+{
+  "name": "pi-update-topic",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Registers an update_topic(title, summary) progress-reporting tool for Pi TUI and Tern/tpi.",
+  "pi": {
+    "extensions": [
+      "./extensions/update-topic.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
