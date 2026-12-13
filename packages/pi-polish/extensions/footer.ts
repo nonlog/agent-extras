@@ -21,7 +21,7 @@ const SHADE = "\u2592"; // U+2592 medium shade block
 
 // Functional Palette (ANSI 256 / 24-bit Truecolor)
 const CWD_COLOR: Rgb = [215, 175, 0]; // #d7af00 (ANSI 178) warm gold
-// Session title: pi's own brand glyph (Herdr Agent Icons Max U+E1A9, glyph name "pi") and the
+// Session title: pi's own brand glyph (OminiSymbols U+E1A9, glyph name "pi") and the
 // title share one color, pi.dev's accent blue #6a9fcc (--color-accent-blue / --accent in
 // https://pi.dev/style.css), the same blue the site uses for links and the "yours" highlight.
 // shortcut: hardcoded to pi — pi-polish only loads inside pi; if it ever runs under another
@@ -31,7 +31,7 @@ const AGENT_COLOR: Rgb = [106, 159, 204]; // #6a9fcc
 const BRANCH_COLOR: Rgb = [175, 255, 95]; // #afff5f (ANSI 155) vibrant light green
 const SEP_COLOR: Rgb = [95, 95, 95]; // #5f5f5f (ANSI 59) low-contrast neutral gray
 
-// Brand logos (Herdr Agent Icons Max PUA U+E1A0..U+E1BB) & Official Brand Colors
+// Brand logos (OminiSymbols PUA U+E1A0..U+E1BB) & Official Brand Colors
 type Brand = { prefix: string; icon: string; label: string; rgb: Rgb };
 const BRANDS: Brand[] = [
 	{ prefix: "deepseek", icon: "\ue1ad", label: "DeepSeek", rgb: [77, 107, 254] }, // #4d6bfe
@@ -45,6 +45,17 @@ const BRANDS: Brand[] = [
 	{ prefix: "kimi", icon: "\ue1a6", label: "Kimi", rgb: [23, 131, 255] }, // #1783ff
 	{ prefix: "qwen", icon: "\ue1b0", label: "Qwen", rgb: [97, 92, 237] }, // #615ced
 	{ prefix: "grok", icon: "\ue1b1", label: "Grok", rgb: [201, 201, 209] }, // #c9c9d1
+	{ prefix: "minimax", icon: "\ue1bc", label: "MiniMax", rgb: [242, 63, 93] }, // #f23f5d
+	{ prefix: "mimo", icon: "\ue1bd", label: "MiMo", rgb: [255, 105, 0] }, // #ff6900
+	{ prefix: "mistral", icon: "\u{f30da}", label: "Mistral", rgb: [255, 112, 0] }, // #ff7000
+	{ prefix: "llama", icon: "\u{f30d4}", label: "Llama", rgb: [0, 130, 251] }, // #0082fb
+	{ prefix: "doubao", icon: "\u{f306b}", label: "Doubao", rgb: [51, 112, 255] }, // #3370ff
+	{ prefix: "hunyuan", icon: "\u{f309a}", label: "Hunyuan", rgb: [0, 82, 217] }, // #0052d9
+	{ prefix: "step", icon: "\u{f312d}", label: "StepFun", rgb: [59, 130, 246] }, // #3b82f6
+	{ prefix: "nvidia", icon: "\u{f30ee}", label: "NVIDIA", rgb: [118, 185, 0] }, // #76b900
+	{ prefix: "perplexity", icon: "\u{f30fd}", label: "Perplexity", rgb: [32, 184, 205] }, // #20b8cd
+	{ prefix: "cohere", icon: "\u{f304c}", label: "Cohere", rgb: [57, 89, 77] }, // #39594d
+	{ prefix: "ollama", icon: "\u{f30f0}", label: "Ollama", rgb: [229, 231, 235] }, // #e5e7eb
 ];
 const FALLBACK_BRAND: Brand = { prefix: "", icon: "\u{F09D1}", label: "", rgb: [156, 163, 175] }; // U+F09D1 md-brain #9ca3af
 

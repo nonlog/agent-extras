@@ -26,7 +26,7 @@ const ICON = {
   folder: '\u{f07b}',
   git: '\ue725',
   ctx: '\u{f1c0}',
-  agent: '\ue1bb',     // Factory Droid  (Herdr Agent Icons Max U+E1BB)
+  agent: '\ue1bb',     // Factory Droid  (OminiSymbols U+E1BB)
   effort: '\uec10',    // cod-sparkle 
 };
 
@@ -47,7 +47,7 @@ function fg(hex) {
     parseInt(h.slice(2, 4), 16) + ';' + parseInt(h.slice(4, 6), 16) + 'm';
 }
 
-// Brand logos from "Herdr Agent Icons Max" (U+E1A0..U+E1BB). Colors follow
+// Brand logos from "OminiSymbols" (U+E1A0..U+E1BB). Colors follow
 // herdr-radar's own rules where it has one (claude, gemini, deepseek, qwen,
 // kimi, muse), otherwise the vendor's published brand color.
 const BRAND = [
@@ -61,6 +61,17 @@ const BRAND = [
   [/kimi/i, '\u{e1a6}', '#1783ff'],
   [/gpt|openai|\bo[0-9]/i, '\u{e1af}', '#10a37f'],
   [/codex/i, '\u{e1a1}', '#10a37f'],
+  [/minimax/i, '\u{e1bc}', '#f23f5d'],
+  [/mimo|xiaomi/i, '\u{e1bd}', '#ff6900'],
+  [/mistral|mixtral|codestral|devstral/i, '\u{f30da}', '#ff7000'],
+  [/llama|\bmeta\b/i, '\u{f30d4}', '#0082fb'],
+  [/doubao|bytedance/i, '\u{f306b}', '#3370ff'],
+  [/hunyuan/i, '\u{f309a}', '#0052d9'],
+  [/stepfun|\bstep[-_]/i, '\u{f312d}', '#3b82f6'],
+  [/nvidia|nemotron/i, '\u{f30ee}', '#76b900'],
+  [/perplexity|sonar/i, '\u{f30fd}', '#20b8cd'],
+  [/cohere|command-[ra]/i, '\u{f304c}', '#39594d'],
+  [/ollama/i, '\u{f30f0}', '#e5e7eb'],
 ];
 
 // Unknown brands fall back to the Nerd Font brain glyph in a neutral tone.
@@ -135,7 +146,7 @@ function contextWindowFor(modelId, settings) {
   return null;
 }
 
-// Brand logos from "Herdr Agent Icons Max" (U+E1A0..U+E1BB). Colors follow
+// Brand logos from "OminiSymbols" (U+E1A0..U+E1BB). Colors follow
 // herdr-radar's own rules where it has one (claude, gemini, deepseek, qwen,
 // kimi, muse), otherwise the vendor's published brand color.
 

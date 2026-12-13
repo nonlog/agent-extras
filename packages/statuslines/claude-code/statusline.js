@@ -42,11 +42,11 @@ const ICON = {
 
 // The agent running this statusline. This file is wired into Claude Code only
 // (~/.claude/settings.json), so the agent is always Claude Code: the Claude
-// logo from "Herdr Agent Icons Max" in Anthropic's brand orange. Droid and Pi
+// logo from "OminiSymbols" in Anthropic's brand orange. Droid and Pi
 // have their own copies of this design.
 const AGENT = { glyph: '\u{e1a0}', color: '#d97757' };
 
-// Brand logos from "Herdr Agent Icons Max" (PUA U+E1A0..U+E1BB), in the
+// Brand logos from "OminiSymbols" (PUA U+E1A0..U+E1BB), in the
 // vendor's published brand color.
 const BRAND = [
   [/deepseek/i, '\u{e1ad}', '#4d6bfe'],
@@ -59,6 +59,17 @@ const BRAND = [
   [/kimi/i, '\u{e1a6}', '#1783ff'],
   [/gpt|openai|\bo[0-9]/i, '\u{e1af}', '#10a37f'],
   [/codex/i, '\u{e1a1}', '#10a37f'],
+  [/minimax/i, '\u{e1bc}', '#f23f5d'],
+  [/mimo|xiaomi/i, '\u{e1bd}', '#ff6900'],
+  [/mistral|mixtral|codestral|devstral/i, '\u{f30da}', '#ff7000'],
+  [/llama|\bmeta\b/i, '\u{f30d4}', '#0082fb'],
+  [/doubao|bytedance/i, '\u{f306b}', '#3370ff'],
+  [/hunyuan/i, '\u{f309a}', '#0052d9'],
+  [/stepfun|\bstep[-_]/i, '\u{f312d}', '#3b82f6'],
+  [/nvidia|nemotron/i, '\u{f30ee}', '#76b900'],
+  [/perplexity|sonar/i, '\u{f30fd}', '#20b8cd'],
+  [/cohere|command-[ra]/i, '\u{f304c}', '#39594d'],
+  [/ollama/i, '\u{f30f0}', '#e5e7eb'],
 ];
 const BRAND_FALLBACK = { glyph: '\u{f09d1}', color: '#9ca3af' }; // md-brain
 

@@ -24,6 +24,17 @@ const brands = [
   [/kimi/i, '\ue1a6', '#1783ff'],
   [/gpt|openai|\bo[0-9]/i, '\ue1af', codexGreen],
   [/codex/i, '\ue1a1', codexGreen],
+  [/minimax/i, '\ue1bc', '#f23f5d'],
+  [/mimo|xiaomi/i, '\ue1bd', '#ff6900'],
+  [/mistral|mixtral|codestral|devstral/i, '\u{f30da}', '#ff7000'],
+  [/llama|\bmeta\b/i, '\u{f30d4}', '#0082fb'],
+  [/doubao|bytedance/i, '\u{f306b}', '#3370ff'],
+  [/hunyuan/i, '\u{f309a}', '#0052d9'],
+  [/stepfun|\bstep[-_]/i, '\u{f312d}', '#3b82f6'],
+  [/nvidia|nemotron/i, '\u{f30ee}', '#76b900'],
+  [/perplexity|sonar/i, '\u{f30fd}', '#20b8cd'],
+  [/cohere|command-[ra]/i, '\u{f304c}', '#39594d'],
+  [/ollama/i, '\u{f30f0}', '#e5e7eb'],
 ];
 const effortColors = {
   none: '#6b7280', off: '#6b7280', dynamic: '#22d3ee', minimal: '#38bdf8', low: green,
