@@ -1,0 +1,40 @@
+{
+  "name": "omp-polish",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": "nonlog (adapted from pi-polish by Thomas van Dongen)",
+  "type": "module",
+  "homepage": "https://github.com/nonlog/agent-extras/tree/main/packages/omp-polish#readme",
+  "bugs": {
+    "url": "https://github.com/nonlog/agent-extras/issues"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "description": "Claude Code-style compact tool grouping, working status line, and optional rich footer widget for Oh My Pi (omp)",
+  "keywords": [
+    "omp-package",
+    "omp",
+    "oh-my-pi",
+    "pi-coding-agent",
+    "tui"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nonlog/agent-extras.git",
+    "directory": "packages/omp-polish"
+  },
+  "omp": {
+    "extensions": [
+      "./extensions/tools.ts",
+      "./extensions/chrome.ts",
+      "./extensions/footer.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@oh-my-pi/pi-coding-agent": "*",
+    "@oh-my-pi/pi-tui": "*"
+  }
+}
