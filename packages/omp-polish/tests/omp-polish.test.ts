@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import ompPolishChrome from "../extensions/chrome.ts";
+import ompPolishChrome, {
+	formatClaudeAssistantText,
+	listSpinnerVerbPacks,
+	resolveSpinnerVerbs,
+} from "../extensions/chrome.ts";
 import ompPolishFooter from "../extensions/footer.ts";
 import ompPolishTools from "../extensions/tools.ts";
 
@@ -10,12 +14,14 @@ function createHarness() {
 	const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
 	const commands = new Map<string, any>();
 	const presenters: Array<(block: any) => any> = [];
+	const assistantRenderers: Array<(ctx: any) => any> = [];
 	const shapes: any[] = [];
 	const labels: string[] = [];
 
 	const pi: any = {
 		pi: {
 			cfgExtensionTranscriptPresenters: { get: () => true },
+			cfgExtensionAssistantTextRenderers: { get: () => true },
 			settings: {},
 		},
 		setLabel(label: string) {
@@ -32,6 +38,9 @@ function createHarness() {
 				const idx = presenters.indexOf(fn);
 				if (idx >= 0) presenters.splice(idx, 1);
 			};
+		},
+		registerAssistantTextRenderer(fn: (ctx: any) => any) {
+			assistantRenderers.push(fn);
 		},
 		registerComposerShape(shape: any) {
 			shapes.push(shape);
@@ -61,7 +70,7 @@ function createHarness() {
 		return undefined;
 	};
 
-	return { pi, emit, present, commands, shapes, labels };
+	return { pi, emit, present, assistantRenderers, commands, shapes, labels };
 }
 
 function spanText(value: any): string {
@@ -173,40 +182,90 @@ describe("omp-polish tools", () => {
 });
 
 describe("omp-polish chrome", () => {
-	test("registers omp-polish composer shape without built-in status bars and updates plain-text working message", async () => {
-		const h = createHarness();
-		ompPolishChrome(h.pi);
-		const shape = h.shapes.find((s) => s.id === "omp-polish");
-		expect(shape).toBeDefined();
-		expect(shape.bottomBar).toBe("none");
-		expect(shape.statusAttachment).toBeUndefined();
-		expect(shape.gutter).toBe("❯ ");
+	test("formats Claude Code ● reply markers without breaking block markdown", () => {
+		expect(formatClaudeAssistantText("Hello world")).toBe("● Hello world");
+		expect(formatClaudeAssistantText("\n\n  Hello")).toBe("● Hello");
+		expect(formatClaudeAssistantText("## Heading\nBody")).toBe("●\n\n## Heading\nBody");
+		expect(formatClaudeAssistantText("```ts\nconst x = 1;\n```")).toBe("●\n\n```ts\nconst x = 1;\n```");
+		expect(formatClaudeAssistantText("- item 1\n- item 2")).toBe("●\n\n- item 1\n- item 2");
+		expect(formatClaudeAssistantText("● Already marked")).toBeUndefined();
+		expect(formatClaudeAssistantText("   ")).toBeUndefined();
+	});
 
-		const messages: Array<string | undefined> = [];
-		let appliedShape: string | undefined;
-		const ctx = {
-			hasUI: true,
-			ui: {
-				setWorkingMessage: (msg?: string) => messages.push(msg),
-				composer: {
-					setShape: (id?: string) => {
-						appliedShape = id;
+	test("loads bundled spinner-verbs packs and supports append/replace/off modes", () => {
+		const packs = listSpinnerVerbPacks();
+		expect(packs).toContain("claude-code");
+		expect(packs).toContain("breaking-bad");
+
+		const bb = resolveSpinnerVerbs("breaking-bad");
+		expect(bb.verbs).toContain("Knocking");
+		expect(bb.verbs).toContain("Accomplishing");
+
+		const replaced = resolveSpinnerVerbs({ mode: "replace", verbs: ["Cooking"] });
+		expect(replaced.verbs).toEqual(["Cooking"]);
+
+		const off = resolveSpinnerVerbs("off");
+		expect(off.verbs).toEqual([]);
+	});
+
+	test("registers omp-polish composer shape, assistant renderer, spinner verbs, and deduplicated working line", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "omp-polish-chrome-"));
+		const cfg = join(dir, "omp-polish.json");
+		try {
+			const h = createHarness();
+			ompPolishChrome(h.pi, cfg);
+			const shape = h.shapes.find((s) => s.id === "omp-polish");
+			expect(shape).toBeDefined();
+			expect(shape.bottomBar).toBe("none");
+			expect(shape.statusAttachment).toBeUndefined();
+			expect(shape.gutter).toBe("❯ ");
+			expect(h.assistantRenderers.length).toBe(1);
+			expect(h.assistantRenderers[0]({ text: "Done." })).toBe("● Done.");
+
+			const messages: Array<string | undefined> = [];
+			const notices: string[] = [];
+			let appliedShape: string | undefined;
+			const ctx = {
+				hasUI: true,
+				ui: {
+					setWorkingMessage: (msg?: string) => messages.push(msg),
+					notify: (msg: string) => notices.push(msg),
+					composer: {
+						setShape: (id?: string) => {
+							appliedShape = id;
+						},
 					},
 				},
-			},
-		};
-		await h.emit("session_start", {}, ctx);
-		expect(appliedShape).toBe("omp-polish");
-		await h.emit("agent_start", {}, ctx);
-		await h.emit("tool_execution_start", { toolName: "read", args: { path: "D:\\Workspace\\a.ts" } }, ctx);
-		expect(messages.at(-1)).toBe("Reading a.ts…");
-		expect(messages.at(-1)).not.toContain("\x1b[");
-		await h.emit("message_end", { message: { role: "assistant", usage: { output: 1200 } } }, ctx);
-		await h.emit("tool_execution_start", { toolName: "bash", args: { command: "bun test" } }, ctx);
-		expect(messages.at(-1)).toBe("Running bun test… · ↓ 1.2k tokens");
-		await h.emit("agent_end", {}, ctx);
-		expect(messages.at(-1)).toBeUndefined();
-		await h.emit("session_shutdown", {}, ctx);
+			};
+
+			await h.emit("session_start", {}, ctx);
+			expect(appliedShape).toBe("omp-polish");
+
+			// With spinner verbs active (default claude-code pack in isolated config)
+			await h.emit("agent_start", {}, ctx);
+			expect(messages.at(-1)).toMatch(/…$/);
+			expect(messages.at(-1)).not.toContain("\x1b[");
+			await h.emit("agent_end", {}, ctx);
+			expect(messages.at(-1)).toBeUndefined();
+
+			// Switch to breaking-bad pack via /spinner-verbs
+			await h.commands.get("spinner-verbs").handler("breaking-bad", ctx);
+			expect(JSON.parse(readFileSync(cfg, "utf8")).spinnerVerbs).toBe("breaking-bad");
+
+			// Disable spinner verbs to verify phase fallback + token formatting
+			await h.commands.get("spinner-verbs").handler("off", ctx);
+			await h.emit("agent_start", {}, ctx);
+			await h.emit("tool_execution_start", { toolName: "read", args: { path: "D:\\Workspace\\a.ts" } }, ctx);
+			expect(messages.at(-1)).toBe("Reading a.ts…");
+			await h.emit("message_end", { message: { role: "assistant", usage: { output: 1200 } } }, ctx);
+			await h.emit("tool_execution_start", { toolName: "bash", args: { command: "bun test" } }, ctx);
+			expect(messages.at(-1)).toBe("Running bun test… · ↓ 1.2k tokens");
+			await h.emit("agent_end", {}, ctx);
+			expect(messages.at(-1)).toBeUndefined();
+			await h.emit("session_shutdown", {}, ctx);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 

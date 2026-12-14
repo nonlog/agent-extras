@@ -75,9 +75,6 @@ interface Member {
 
 interface Group {
 	members: Member[];
-	started: number;
-	ended?: number;
-	timer?: ReturnType<typeof setInterval>;
 }
 
 function shortPath(filePath: unknown, cwd: string): string {
@@ -158,23 +155,12 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		activeCtx.ui.refreshTranscript(ids);
 	};
 
-	const refreshGroup = (group: Group) => {
-		refreshIds(group.members.map((m) => m.id));
-	};
-
-	const tickGroup = (group: Group) => {
-		const running = group.members.some((m) => !m.done);
-		if (running && !group.timer) {
-			group.timer = setInterval(() => {
-				const headId = group.members[0]?.id;
-				if (headId) refreshIds([headId]);
-			}, 1000);
-		}
-		if (!running && group.timer) {
-			clearInterval(group.timer);
-			group.timer = undefined;
-			group.ended = Date.now();
-		}
+	const refreshMember = (group: Group, memberId?: string) => {
+		const headId = group.members[0]?.id;
+		const ids: string[] = [];
+		if (headId) ids.push(headId);
+		if (memberId && memberId !== headId) ids.push(memberId);
+		refreshIds(ids);
 	};
 
 	const assign = (
@@ -188,7 +174,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 	): Group => {
 		const existing = groupOf.get(id);
 		if (existing) return existing;
-		current ??= { members: [], started: Date.now() };
+		current ??= { members: [] };
 		current.members.push({
 			id,
 			toolName,
@@ -203,9 +189,6 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 	};
 
 	const reset = () => {
-		for (const g of new Set(groupOf.values())) {
-			if (g.timer) clearInterval(g.timer);
-		}
 		groupOf.clear();
 		current = undefined;
 	};
@@ -287,8 +270,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			return;
 		}
 		const group = assign(event.toolCallId, event.toolName, event.args, ctx.cwd);
-		tickGroup(group);
-		refreshGroup(group);
+		refreshMember(group, event.toolCallId);
 	});
 
 	pi.on("tool_execution_end", async (event, ctx) => {
@@ -299,8 +281,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		member.done = true;
 		member.error = event.isError;
 		if (event.isError) member.errorLine = firstErrorLine(event.result as any);
-		tickGroup(group);
-		refreshGroup(group);
+		refreshMember(group, event.toolCallId);
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -343,10 +324,8 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		const rows: TspSpan[][] = [];
 
 		if (running) {
-			const secs = Math.max(0, Math.round((Date.now() - group.started) / 1000));
 			const active = [...group.members].reverse().find((m) => !m.done) ?? group.members[group.members.length - 1];
 			labelSpans.push({ t: `${groupSummary(group, true)}…`, s: "toolTitle" });
-			labelSpans.push({ t: ` · ${secs}s`, s: "dim" });
 			if (failed > 0) labelSpans.push({ t: ` · ${failed} failed`, s: "error" });
 			rows.push([{ t: `└ ${active.label}`, s: "dim" }]);
 		} else {

@@ -10,10 +10,11 @@
   },
   "files": [
     "extensions",
+    "spinner-verbs",
     "README.md",
     "LICENSE"
   ],
-  "description": "Claude Code-style compact tool grouping, working status line, and optional rich footer widget for Oh My Pi (omp)",
+  "description": "Claude Code-style compact tool grouping, reply markers, spinner verbs, working status line, and optional rich footer widget for Oh My Pi (omp)",
   "keywords": [
     "omp-package",
     "omp",
