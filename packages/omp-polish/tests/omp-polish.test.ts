@@ -5,6 +5,7 @@ import { join } from "node:path";
 import ompPolishChrome, {
 	formatClaudeAssistantText,
 	listSpinnerVerbPacks,
+	replaceWorkingLeadWithSpinner,
 	resolveSpinnerVerbs,
 } from "../extensions/chrome.ts";
 import ompPolishFooter from "../extensions/footer.ts";
@@ -204,6 +205,13 @@ describe("omp-polish tools", () => {
 });
 
 describe("omp-polish chrome", () => {
+	test("replaces OMP working-row interrupt glyph with Claude Code spinner frame", () => {
+		const row = " \x1b[38;2;154;154;162m ⎋\x1b[39m \x1b[38;2;217;119;87mSweeping for bugs…\x1b[39m";
+		const out = replaceWorkingLeadWithSpinner(row, "\x1b[38;2;217;119;87m✻\x1b[39m");
+		expect(out).toBe("  \x1b[38;2;217;119;87m✻\x1b[39m \x1b[38;2;217;119;87mSweeping for bugs…\x1b[39m");
+		expect(out).not.toContain("⎋");
+	});
+
 	test("formats Claude Code ● reply markers without breaking block markdown", () => {
 		expect(formatClaudeAssistantText("Hello world")).toBe("● Hello world");
 		expect(formatClaudeAssistantText("\n\n  Hello")).toBe("● Hello");

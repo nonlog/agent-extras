@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +6,11 @@ import type { ComposerChromeContext, ComposerShape, ExtensionAPI, ExtensionConte
 
 const SPINNER_VERB = Symbol.for("pi-spinner-verbs.verb");
 const SPINNER_VERB_CONSUMER = Symbol.for("pi-spinner-verbs.verb.consumer");
+const WORKING_PAINTER_PATCHED = Symbol.for("omp-polish.working-spinner.patched");
+// ✱ rather than ✳, which Windows Terminal draws as a green emoji (same cadence as pi-polish / Claude Code)
+const CLAUDE_SPINNER_FRAMES = ["·", "✢", "✱", "✶", "✻", "✽", "✻", "✶", "✱", "✢"] as const;
+const CLAUDE_SPINNER_MS = 120;
+const WORKING_LEAD_RE = /^(\s*)(?:\x1b\[[0-9;]*m)*\s*[^\s\x1b]+(?:\x1b\[[0-9;]*m)* /;
 const REPLY_MARKER = "●";
 const BLOCK_MARKDOWN_RE = /^(?:#{1,6}\s|```|~~~|>\s|[-*+]\s|\d+\.\s|\|)/;
 const SPINNER_VERBS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "spinner-verbs");
@@ -216,6 +221,65 @@ const polishComposerShape: ComposerShape & { readonly label: string } = {
 	bottom: fullRule,
 };
 
+/** Replace OMP's leading interrupt-key glyph (`⎋` / `Esc`) on a working row with a Claude Code spinner frame. */
+export function replaceWorkingLeadWithSpinner(row: string, spinner: string): string {
+	if (!row) return row;
+	if (WORKING_LEAD_RE.test(row)) {
+		return row.replace(WORKING_LEAD_RE, (_m, pad: string) => `${pad} ${spinner} `);
+	}
+	return ` ${spinner} ${row}`;
+}
+
+function resolvePiTuiPaintModule(): string | undefined {
+	if (typeof Bun === "undefined" || typeof Bun.resolveSync !== "function") return undefined;
+	const candidates = [
+		Bun.main,
+		process.argv[1],
+		fileURLToPath(import.meta.url),
+	].filter((p): p is string => typeof p === "string" && p.length > 0 && !p.endsWith("[eval]"));
+
+	for (const entry of candidates) {
+		try {
+			const real = existsSync(entry) ? realpathSync(entry) : entry;
+			const resolved = Bun.resolveSync("@oh-my-pi/pi-tui/term/paint", dirname(real));
+			if (resolved) return resolved;
+		} catch {
+			// Try next candidate.
+		}
+	}
+	return undefined;
+}
+
+async function installClaudeWorkingSpinner(): Promise<void> {
+	if (process.env.OMP_POLISH_SPINNER === "0") return;
+	try {
+		const target = resolvePiTuiPaintModule() ?? "@oh-my-pi/pi-tui/term/paint";
+		const mod = await import(target);
+		const defineRolePainter = mod?.defineRolePainter;
+		const painterFor = mod?.painterFor;
+		if (typeof defineRolePainter !== "function" || typeof painterFor !== "function") return;
+		const probe = { kind: "row", props: () => ({ role: "omp.working" }) };
+		const original = painterFor(probe as any);
+		if (typeof original !== "function" || (original as any)[WORKING_PAINTER_PATCHED]) return;
+		const wrapped: any = (node: any, cx: any) => {
+			const block = original(node, cx);
+			const term = node?.props?.()?.term;
+			if (term?.look !== "working" || !Array.isArray(block?.rows) || block.rows.length < 2) return block;
+			const now = typeof cx?.now === "function" ? cx.now(!cx.reduceMotion) : Date.now();
+			const idx = cx?.reduceMotion ? 4 : Math.floor(now / CLAUDE_SPINNER_MS) % CLAUDE_SPINNER_FRAMES.length;
+			const glyph = CLAUDE_SPINNER_FRAMES[idx] ?? "✻";
+			const styled = typeof cx?.theme?.fg === "function" ? cx.theme.fg("accent", glyph) : glyph;
+			const rows = [...block.rows];
+			rows[1] = replaceWorkingLeadWithSpinner(rows[1], styled);
+			return { ...block, rows };
+		};
+		wrapped[WORKING_PAINTER_PATCHED] = true;
+		defineRolePainter("row", "omp.working", wrapped);
+	} catch {
+		// Outside OMP runtime (e.g., standalone bun test) or API mismatch: keep OMP default working row.
+	}
+}
+
 export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLISH_CONFIG) {
 	pi.setLabel("omp-polish: chrome");
 	pi.registerComposerShape(polishComposerShape);
@@ -294,6 +358,7 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
+		await installClaudeWorkingSpinner();
 		spinnerConfig = loadActiveSpinnerConfig(configPath);
 		(globalThis as any)[SPINNER_VERB_CONSUMER] = true;
 		if (process.env.OMP_POLISH_COMPOSER !== "0") {
