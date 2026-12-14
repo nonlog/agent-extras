@@ -165,7 +165,29 @@ describe("omp-polish tools", () => {
 		expect(spanText(mcp.compact.label)).toBe("ctx_execute git log");
 		expect(spanText(mcp.compact.rows[0])).toContain("3 lines");
 
-		expect(h.present({ type: "toolCall", id: "e1", toolName: "edit", args: {}, isError: false, isPartial: false })).toBe("full");
+		const editCompact = h.present({
+			type: "toolCall",
+			id: "e1",
+			toolName: "edit",
+			args: { path: "D:\\Workspace\\demo\\a.ts", old_text: "a\nb", new_text: "a\nb\nc" },
+			isError: false,
+			isPartial: false,
+		});
+		expect(spanText(editCompact.compact.label)).toBe("Update(a.ts)");
+		expect(spanText(editCompact.compact.rows[0])).toContain("⎿ Updated +3 -2");
+
+		const writeCompact = h.present({
+			type: "toolCall",
+			id: "w1",
+			toolName: "write",
+			args: { path: "D:\\Workspace\\demo\\b.json", content: "{\n  \"ok\": true\n}\n" },
+			isError: false,
+			isPartial: false,
+		});
+		expect(spanText(writeCompact.compact.label)).toBe("Write(b.json)");
+		expect(spanText(writeCompact.compact.rows[0])).toContain("⎿ Wrote 3 lines");
+
+		expect(h.present({ type: "toolCall", id: "t1", toolName: "todo", args: {}, isError: false, isPartial: false })).toBe("hidden");
 		expect(h.present({ type: "toolCall", id: "q1", toolName: "ask", args: {}, isError: false, isPartial: false })).toBeUndefined();
 		await h.emit("session_shutdown", {}, ctx);
 	});

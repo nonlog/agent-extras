@@ -198,7 +198,7 @@ function toolPhase(name: string, args: any): string {
 }
 
 function fullRule(cx: ComposerChromeContext): string {
-	return cx.border(cx.box.horizontal.repeat(cx.width));
+	return cx.theme.fg("borderMuted", cx.box.horizontal.repeat(cx.width));
 }
 
 /** Claude Code-style composer shape with ❯ prompt and no built-in status bar (replaced by omp-polish footer). */

@@ -38,6 +38,7 @@ const FULL_NATIVE_TOOLS = new Set([
 	"ask",
 	"questionnaire",
 	"task",
+	"todo",
 	"todo_write",
 	"plan",
 	"exit_plan_mode",
@@ -134,6 +135,53 @@ function firstErrorLine(result: { readonly content?: readonly unknown[] } | unde
 
 function lineCountLabel(n: number): string {
 	return `${n} line${n === 1 ? "" : "s"}`;
+}
+
+function countTextLines(value: unknown): number {
+	if (typeof value !== "string" || value.length === 0) return 0;
+	return value.replace(/\r\n/g, "\n").trimEnd().split("\n").length;
+}
+
+function presentFileMutation(
+	block: Extract<TranscriptBlock, { type: "toolCall" }>,
+	cwd: string,
+): TranscriptPresentation {
+	const args = (block.args ?? {}) as Record<string, unknown>;
+	const target = shortPath(args.path ?? args.file_path, cwd);
+	const isWrite = block.toolName === "write";
+	const title = isWrite ? `Write(${target})` : `Update(${target})`;
+	const rows: TspSpan[][] = [];
+
+	if (block.isError) {
+		rows.push([{ t: `⎿ ${firstErrorLine(block.result)}`, s: "error" }]);
+	} else if (block.isPartial) {
+		rows.push([{ t: isWrite ? "⎿ Writing…" : "⎿ Editing…", s: "dim" }]);
+	} else if (isWrite) {
+		const lines = countTextLines(args.content);
+		const summary = lines > 0 ? `Wrote ${lineCountLabel(lines)}` : "Wrote file";
+		rows.push([{ t: `⎿ ${summary}  (ctrl+o expand)`, s: "dim" }]);
+	} else {
+		const oldLines = countTextLines(args.old_text ?? args.oldText);
+		const newLines = countTextLines(args.new_text ?? args.newText);
+		const delta =
+			oldLines > 0 || newLines > 0
+				? [
+						{ t: "⎿ Updated ", s: "dim" as const },
+						{ t: `+${newLines}`, s: "toolDiffAdded" as const },
+						{ t: " ", s: "dim" as const },
+						{ t: `-${oldLines}`, s: "toolDiffRemoved" as const },
+						{ t: "  (ctrl+o expand)", s: "dim" as const },
+					]
+				: [{ t: "⎿ Updated file  (ctrl+o expand)", s: "dim" as const }];
+		rows.push(delta);
+	}
+
+	return {
+		compact: {
+			label: [{ t: title, s: "toolTitle" }],
+			rows,
+		},
+	};
 }
 
 function isGenericCompactTool(toolName: string): boolean {
@@ -294,7 +342,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		if (!group) {
 			const singleLabel = toolLabel(block.toolName, block.args, activeCtx?.cwd ?? process.cwd());
 			const rows: TspSpan[][] = [];
-			if (block.isError) rows.push([{ t: `└ ${firstErrorLine(block.result)}`, s: "error" }]);
+			if (block.isError) rows.push([{ t: `⎿ ${firstErrorLine(block.result)}`, s: "error" }]);
 			return {
 				compact: {
 					label: [{ t: singleLabel, s: "toolTitle" }],
@@ -313,7 +361,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 						{ t: member?.label ?? block.toolName, s: "toolTitle" },
 						{ t: " · failed", s: "error" },
 					],
-					rows: [[{ t: `└ ${member?.errorLine ?? firstErrorLine(block.result)}`, s: "error" }]],
+					rows: [[{ t: `⎿ ${member?.errorLine ?? firstErrorLine(block.result)}`, s: "error" }]],
 				},
 			};
 		}
@@ -327,7 +375,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			const active = [...group.members].reverse().find((m) => !m.done) ?? group.members[group.members.length - 1];
 			labelSpans.push({ t: `${groupSummary(group, true)}…`, s: "toolTitle" });
 			if (failed > 0) labelSpans.push({ t: ` · ${failed} failed`, s: "error" });
-			rows.push([{ t: `└ ${active.label}`, s: "dim" }]);
+			rows.push([{ t: `⎿ ${active.label}`, s: "dim" }]);
 		} else {
 			const text = group.members.length === 1 ? group.members[0].label : groupSummary(group, false);
 			labelSpans.push({ t: text, s: "toolTitle" });
@@ -336,7 +384,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		}
 
 		if (group.members[0].error) {
-			rows.push([{ t: `└ ${group.members[0].errorLine ?? firstErrorLine(block.result)}`, s: "error" }]);
+			rows.push([{ t: `⎿ ${group.members[0].errorLine ?? firstErrorLine(block.result)}`, s: "error" }]);
 		}
 
 		return {
@@ -358,11 +406,11 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		const rows: TspSpan[][] = [];
 
 		if (block.isError) {
-			rows.push([{ t: `└ ${firstErrorLine(block.result)}`, s: "error" }]);
+			rows.push([{ t: `⎿ ${firstErrorLine(block.result)}`, s: "error" }]);
 		} else if (!block.isPartial && block.result) {
 			const text = extractResultText(block.result);
 			const lines = text ? text.trimEnd().split("\n").length : 0;
-			rows.push([{ t: `└ ${lines ? lineCountLabel(lines) : "Done"} (ctrl+o expand)`, s: "dim" }]);
+			rows.push([{ t: `⎿ ${lines ? lineCountLabel(lines) : "Done"} (ctrl+o expand)`, s: "dim" }]);
 		}
 
 		return {
@@ -376,7 +424,12 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 	pi.registerTranscriptPresenter((block: TranscriptBlock): TranscriptPresentation => {
 		if (block.type !== "toolCall") return undefined;
 		if (KIND_OF[block.toolName]) return presentGrouped(block);
-		if (block.toolName === "edit" || block.toolName === "write") return "full";
+		if (block.toolName === "todo" || block.toolName === "todo_write") {
+			return block.isError ? presentGeneric(block) : "hidden";
+		}
+		if (block.toolName === "edit" || block.toolName === "write") {
+			return presentFileMutation(block, activeCtx?.cwd ?? process.cwd());
+		}
 		if (isGenericCompactTool(block.toolName)) return presentGeneric(block);
 		return undefined;
 	});
