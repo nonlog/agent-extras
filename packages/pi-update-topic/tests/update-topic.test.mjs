@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import updateTopic from "../extensions/update-topic.ts";
 
-test("registers update_topic, updates status, renders cleanly, and clears on agent_end", async () => {
+function register() {
   let registered = null;
   const handlers = {};
   updateTopic({
     registerTool(def) { registered = def; },
     on(event, fn) { handlers[event] = fn; },
   });
+  return { registered, handlers };
+}
+
+test("registers update_topic, updates status, renders cleanly, and clears on agent_end", async () => {
+  const { registered, handlers } = register();
   assert.equal(registered?.name, "update_topic");
 
   let lastStatus = null;
@@ -18,9 +24,17 @@ test("registers update_topic, updates status, renders cleanly, and clears on age
   assert.deepEqual(res.details, { title: "排查配置", summary: "正在检查设置文件。" });
   assert.deepEqual(lastStatus, ["topic", "排查配置"]);
 
-  const lines = registered.renderCall({ title: "排查配置", summary: "正在检查设置文件。" }, { bold: (s) => `**${s}**` }).render();
-  assert.equal(lines[0], "**排查配置**\n正在检查设置文件。");
+  const lines = registered.renderCall({ title: "排查配置", summary: "正在检查设置文件。" }, { bold: (s) => `**${s}**` }).render(80);
+  assert.deepEqual(lines, ["**排查配置**", "正在检查设置文件。"]);
 
   handlers.agent_end?.({}, ctx);
   assert.deepEqual(lastStatus, ["topic", undefined]);
+});
+
+test("long CJK summaries wrap within the render width", () => {
+  const { registered } = register();
+  const summary = "截图显示 cua-computer-use MCP 连接失败：cua-driver 守护进程运行在 Windows Session 0（非交互会话），先核对配置、驱动和会话状态。";
+  const lines = registered.renderCall({ summary }, { bold: (s) => s }).render(40);
+  assert.ok(lines.length > 1);
+  for (const line of lines) assert.ok(visibleWidth(line) <= 40, `line too wide: ${visibleWidth(line)}`);
 });

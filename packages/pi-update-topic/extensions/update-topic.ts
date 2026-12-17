@@ -4,6 +4,7 @@
 // Adapted for both native Pi TUI and Tern/tpi (`tern-agents-ui`).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
+import { wrapTextWithAnsi } from "@earendil-works/pi-tui"
 
 const SILENT_TURNS_BEFORE_NUDGE = 2
 
@@ -62,7 +63,7 @@ export default function (pi: ExtensionAPI) {
       const head = title ? (theme?.bold ? theme.bold(title) : title) : ""
       const text = head && summary ? `${head}\n${summary}` : (summary || head || "Progress")
       return {
-        render: () => [text],
+        render: (width: number) => wrapTextWithAnsi(text, Math.max(1, width)),
         invalidate: () => {},
       }
     },
