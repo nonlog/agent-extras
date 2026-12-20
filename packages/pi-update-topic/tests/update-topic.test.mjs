@@ -38,3 +38,30 @@ test("long CJK summaries wrap within the render width", () => {
   assert.ok(lines.length > 1);
   for (const line of lines) assert.ok(visibleWidth(line) <= 40, `line too wide: ${visibleWidth(line)}`);
 });
+
+test("nudges when assistant emits plain prose alongside tool calls without update_topic", () => {
+  const { handlers } = register();
+  handlers.message_end?.({
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "清单已修正，正在验证。" },
+        { type: "toolCall", name: "bash" },
+      ],
+    },
+  });
+  const res = handlers.tool_result?.({ toolName: "bash", content: [{ type: "text", text: "done" }] });
+  assert.ok(res?.content?.some((p) => p.text?.includes("Do not output plain assistant text")));
+  const res2 = handlers.tool_result?.({ toolName: "bash", content: [{ type: "text", text: "done2" }] });
+  assert.equal(res2, undefined);
+});
+
+test("nudges after consecutive silent tool rounds without update_topic", () => {
+  const { handlers } = register();
+  handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "read" }] } });
+  assert.equal(handlers.tool_result?.({ toolName: "read", content: [] }), undefined);
+
+  handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "bash" }] } });
+  const res = handlers.tool_result?.({ toolName: "bash", content: [{ type: "text", text: "ok" }] });
+  assert.ok(res?.content?.some((p) => p.text?.includes("multiple consecutive silent tool rounds")));
+});
