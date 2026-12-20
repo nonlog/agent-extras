@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 const EXTENSION = /\.(png|jpe?g|gif|webp|bmp)$/i;
-const IMAGE_PATH = /(?<![\w:/\\])(?:"(?:[A-Za-z]:[\\/]|\/|\\\\)[^"\r\n]+\.(?:png|jpe?g|gif|webp|bmp)"|'(?:[A-Za-z]:[\\/]|\/|\\\\)[^'\r\n]+\.(?:png|jpe?g|gif|webp|bmp)'|(?:[A-Za-z]:[\\/]|\/|\\\\)[^\s"'<>]+?\.(?:png|jpe?g|gif|webp|bmp)(?=$|[\s),;!?，。]))/gi;
+const IMAGE_PATH = /(?<![\w:/\\])(?:"(?:[A-Za-z]:[\\/]|\/|\\\\)[^"\r\n]+\.(?:png|jpe?g|gif|webp|bmp)"|'(?:[A-Za-z]:[\\/]|\/|\\\\)[^'\r\n]+\.(?:png|jpe?g|gif|webp|bmp)'|(?:[A-Za-z]:[\\/]|\/|\\\\)[^\s"'<>]+?\.(?:png|jpe?g|gif|webp|bmp)(?![A-Za-z0-9_./\\-]))/gi;
 const MARKER = /\[(Image #\d+)\]/g;
 const PATCHED = Symbol.for("pi-polish.image-pastes");
 

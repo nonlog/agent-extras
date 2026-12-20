@@ -514,6 +514,11 @@ test("user transcript image markers are display-only and do not change URLs or a
 	const input = 'C:\\Temp\\first.png compare with "C:\\Temp\\second image.png"';
 	assert.deepEqual(chrome.markdownTransformer.options.messageTypes, ["user"]);
 	assert.equal(chrome.markdownTransformer.transform(input), "[Image #1] compare with [Image #2]");
+	assert.equal(
+		chrome.markdownTransformer.transform("C:\\Users\\www\\AppData\\Local\\Temp\\pi-clipboard-099ff458-1641-444a-bbd2-cb60113d45cb.png没用，重启了还是这样"),
+		"[Image #1]没用，重启了还是这样",
+	);
+	assert.equal(chrome.markdownTransformer.transform("C:\\Temp\\photo.png.bak"), "C:\\Temp\\photo.png.bak");
 	assert.equal(chrome.markdownTransformer.transform("https://example.com/photo.png"), "https://example.com/photo.png");
 	assert.equal(input, 'C:\\Temp\\first.png compare with "C:\\Temp\\second image.png"');
 });
