@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -13,7 +13,14 @@ let entry;
 try {
 	entry = require.resolve("@earendil-works/pi-coding-agent");
 } catch {
-	entry = join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works/pi-coding-agent/dist/index.js");
+	const installRoot = join(homedir(), ".pi", "agent", "install");
+	const currentFile = join(installRoot, "current-version");
+	const managed = existsSync(currentFile)
+		? join(installRoot, "releases", readFileSync(currentFile, "utf8").trim(), "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js")
+		: undefined;
+	entry = managed && existsSync(managed)
+		? managed
+		: join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works/pi-coding-agent/dist/index.js");
 }
 const hostRequire = createRequire(entry);
 const { createJiti } = hostRequire("jiti");
@@ -412,6 +419,21 @@ test("thinking preview strips terminal escape sequences", async () => {
 		assert.match(output, /Safe preview/);
 		assert.ok(!output.includes("malicious title"));
 	} finally { f.cleanup(); }
+});
+
+test("duplicated thinking echoed into assistant text is stripped in display and context without mutating history", async () => {
+	const { stripDuplicatedThinking } = await jiti.import(fileURLToPath(new URL("../extensions/thinking.ts", import.meta.url)));
+	const reasoning = "Interesting findings: At 17:55:47 the session transitioned. Let me check the WER report.";
+	const exactDup = { role: "assistant", content: [{ type: "thinking", thinking: reasoning }, { type: "text", text: reasoning }] };
+	const doubled = { role: "assistant", content: [{ type: "thinking", thinking: reasoning }, { type: "text", text: reasoning + reasoning }] };
+	const prefixLeak = { role: "assistant", content: [{ type: "thinking", thinking: reasoning }, { type: "text", text: `${reasoning}机器是 18:07:56 发生 bugcheck。` }] };
+	const shortThinking = { role: "assistant", content: [{ type: "thinking", thinking: "OK" }, { type: "text", text: "OK, checking now." }] };
+
+	assert.equal(stripDuplicatedThinking(exactDup).content.filter((c) => c.type === "text").length, 0);
+	assert.equal(stripDuplicatedThinking(doubled).content.filter((c) => c.type === "text").length, 0);
+	assert.equal(stripDuplicatedThinking(prefixLeak).content.find((c) => c.type === "text").text, "机器是 18:07:56 发生 bugcheck。");
+	assert.equal(stripDuplicatedThinking(shortThinking), shortThinking);
+	assert.equal(prefixLeak.content[1].text, `${reasoning}机器是 18:07:56 发生 bugcheck。`);
 });
 
 async function imageFixture() {

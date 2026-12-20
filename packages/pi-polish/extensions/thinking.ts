@@ -9,6 +9,70 @@ type Mode = (typeof MODES)[number];
 const LABELS: Record<Mode, string> = { single: "单行预览", multi: "最近 3 行", off: "关闭" };
 const ORIGINAL = Symbol.for("pi-polish.thinking.original");
 const PATCHED = Symbol.for("pi-polish.patched");
+const MIN_DEDUPE_THINKING_CHARS = 16;
+
+/**
+ * Some upstream reasoning endpoints (e.g. WorkBuddy's DeepSeek) intermittently echo the exact
+ * `thinking` text into the subsequent `text` block (either verbatim, doubled, or prepended to the
+ * real answer with no separator). Strip those exact duplicated prefixes without mutating the
+ * original message object.
+ */
+export function stripDuplicatedThinking(message: any): any {
+	if (!message || message.role !== "assistant" || !Array.isArray(message.content)) return message;
+	const seenThinking: string[] = [];
+	const currentRun: string[] = [];
+	let changed = false;
+	const nextContent: any[] = [];
+
+	const flushRun = () => {
+		if (!currentRun.length) return;
+		if (currentRun.length > 1) {
+			const joined = currentRun.join("\n\n");
+			if (joined.length >= MIN_DEDUPE_THINKING_CHARS && !seenThinking.includes(joined)) {
+				seenThinking.unshift(joined);
+			}
+		}
+		currentRun.length = 0;
+	};
+
+	for (const part of message.content) {
+		if (part?.type === "thinking" && typeof part.thinking === "string") {
+			const trimmed = part.thinking.trim();
+			if (trimmed) {
+				currentRun.push(trimmed);
+				if (trimmed.length >= MIN_DEDUPE_THINKING_CHARS && !seenThinking.includes(trimmed)) {
+					seenThinking.push(trimmed);
+				}
+			}
+			nextContent.push(part);
+			continue;
+		}
+		flushRun();
+		if (part?.type === "text" && typeof part.text === "string" && seenThinking.length > 0) {
+			const initial = part.text.trimStart();
+			let cleaned = initial;
+			let stripped = true;
+			while (stripped && cleaned.length > 0) {
+				stripped = false;
+				for (const th of seenThinking) {
+					if (cleaned.startsWith(th)) {
+						cleaned = cleaned.slice(th.length).trimStart();
+						stripped = true;
+						break;
+					}
+				}
+			}
+			if (cleaned !== initial) {
+				changed = true;
+				if (cleaned) nextContent.push({ ...part, text: cleaned });
+				continue;
+			}
+		}
+		nextContent.push(part);
+	}
+
+	return changed ? { ...message, content: nextContent } : message;
+}
 
 function readConfig(path: string): Record<string, unknown> {
 	try {
@@ -68,7 +132,8 @@ export default function registerThinking(pi: ExtensionAPI, configPath = join(get
 	proto[ORIGINAL] ??= proto.updateContent;
 	const original = proto[ORIGINAL];
 	const replacement: any = function (this: any, message: any, ...rest: any[]) {
-		original.call(this, message, ...rest);
+		const sanitized = stripDuplicatedThinking(message);
+		original.call(this, sanitized, ...rest);
 		if (mode === "off") {
 			const kept: Component[] = [];
 			for (const child of this.contentContainer.children) {
@@ -79,7 +144,7 @@ export default function registerThinking(pi: ExtensionAPI, configPath = join(get
 			this.contentContainer.children = kept;
 			return;
 		}
-		const runs = thinkingRuns(message).map((text, index) => ({
+		const runs = thinkingRuns(sanitized).map((text, index) => ({
 			text,
 			hidden: this.thinkingVisibilityOverrides?.get(index) ?? this.hideThinkingBlock,
 		})).filter((run) => !run.hidden || this.hiddenThinkingLabel.trim());
@@ -122,6 +187,16 @@ export default function registerThinking(pi: ExtensionAPI, configPath = join(get
 	proto.updateContent = replacement;
 
 	pi.on("session_start", (_event, ctx) => applyLabel(ctx));
+	pi.on("context", (event) => {
+		if (!Array.isArray(event.messages) || event.messages.length === 0) return;
+		let changed = false;
+		const messages = event.messages.map((msg) => {
+			const cleaned = stripDuplicatedThinking(msg);
+			if (cleaned !== msg) changed = true;
+			return cleaned;
+		});
+		return changed ? { messages } : undefined;
+	});
 	pi.registerCommand("polish-thinking", {
 		description: "折叠思考预览：single 单行 / multi 多行 / off 关闭",
 		getArgumentCompletions: (prefix) => MODES.filter((value) => value.startsWith(prefix))
