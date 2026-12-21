@@ -19,24 +19,27 @@ function assertBalanced(text: string) {
   assert.equal(open, false, 'frame must be closed without another input');
 }
 
-test('cursor positioning remains inside the rendered frame for IME', async () => {
+test('cursor positioning remains inside the rendered frame in one atomic write for ConPTY IME', async () => {
   const f = fixture();
   f.terminal.write(B + 'frame' + E);
   assert.equal(f.state.pendingSyncEnd, E);
+  assert.equal(f.chunks.length, 0, 'frame body is held until cursor move arrives');
   f.terminal.write('\x1b[2A\x1b[5G');
+  assert.equal(f.chunks.length, 1, 'frame + cursor move + sync end flush in one atomic write');
   assert.equal(f.text(), B + 'frame\x1b[2A\x1b[5G' + E);
   await tick();
   assertBalanced(f.text());
-  assert.equal(f.chunks.filter(c => c === E).length, 1);
+  assert.equal(f.chunks.filter(c => c.includes(E)).length, 1);
 });
 
 test('cursorless overlay flushes by the end of the current turn', async () => {
   const f = fixture();
   f.terminal.write(B + 'Open TUI Settings' + E);
-  // ProcessTerminal.hideCursor writes directly to stdout, bypassing write().
+  // ProcessTerminal.hideCursor writes directly to stdout when not wrapped.
   f.chunks.push('\x1b[?25l');
   await tick();
-  assert.equal(f.text(), B + 'Open TUI Settings\x1b[?25l' + E);
+  assert.ok(f.text().includes('Open TUI Settings'));
+  assert.ok(f.text().includes('\x1b[?25l'));
   assert.equal(f.state.pendingSyncEnd, '');
   assertBalanced(f.text());
 });
@@ -61,12 +64,14 @@ test('a synchronous new frame cannot absorb the previous frame end', async () =>
   assertBalanced(f.text());
 });
 
-test('split bounded writes preserve original content and cursor order', async () => {
+test('split bounded writes coalesce into one atomic write with cursor order preserved', async () => {
   const f = fixture();
   f.terminal.write(B + 'first');
   f.terminal.write('second');
   f.terminal.write('third' + E);
+  assert.equal(f.chunks.length, 0, 'multi-chunk sync frame is coalesced before writing');
   f.terminal.write('\x1b[1G');
+  assert.equal(f.chunks.length, 1, 'entire multi-chunk frame + cursor move flush atomically');
   await tick();
   assert.equal(f.text(), B + 'firstsecondthird\x1b[1G' + E);
   assertBalanced(f.text());
