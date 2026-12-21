@@ -56,12 +56,13 @@ test("nudges when assistant emits plain prose alongside tool calls without updat
   assert.equal(res2, undefined);
 });
 
-test("nudges after consecutive silent tool rounds without update_topic", () => {
+test("nudges only after 6 consecutive silent tool rounds without update_topic", () => {
   const { handlers } = register();
-  handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "read" }] } });
-  assert.equal(handlers.tool_result?.({ toolName: "read", content: [] }), undefined);
-
+  for (let i = 0; i < 5; i++) {
+    handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "read" }] } });
+    assert.equal(handlers.tool_result?.({ toolName: "read", content: [] }), undefined);
+  }
   handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "bash" }] } });
   const res = handlers.tool_result?.({ toolName: "bash", content: [{ type: "text", text: "ok" }] });
-  assert.ok(res?.content?.some((p) => p.text?.includes("multiple consecutive silent tool rounds")));
+  assert.ok(res?.content?.some((p) => p.text?.includes("6 consecutive silent tool rounds")));
 });

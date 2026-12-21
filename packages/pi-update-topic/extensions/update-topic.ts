@@ -1,23 +1,21 @@
 // Registers a lightweight `update_topic(summary)` Codex-style commentary tool
-// plus silent-turn and plain-prose nudges so all models (Gemini, Muse, Claude,
-// DeepSeek, GPT) consistently emit intermediate progress via `update_topic`
-// during tool loops rather than mixing plain text and topic cards.
+// plus silent-turn (every 6 rounds) and plain-prose nudges so all models emit
+// sparse, phase-level progress updates via `update_topic` without chattering.
 // Adapted for both native Pi TUI and Tern/tpi (`tern-agents-ui`).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui"
 
-const SILENT_TURNS_BEFORE_NUDGE = 2
+const SILENT_TURNS_BEFORE_NUDGE = 6
 
 const SILENT_NUDGE_TEXT =
-  "\n[Progress reminder: You have run multiple consecutive silent tool rounds. " +
-  "Alongside your next tool call, call update_topic({ summary }) with ONE crisp Codex-style sentence " +
-  "in the user's language stating the concrete finding you just confirmed and your immediate next step. " +
-  "Do not repeat plans without new facts, and do not emit plain text progress updates during tool turns.]"
+  "\n[Progress reminder: You have run 6 consecutive silent tool rounds. " +
+  "If you are transitioning to a new major phase or have a key finding, call update_topic({ summary }) " +
+  "with ONE crisp sentence in the user's language (otherwise stay silent and do not emit plain text progress).]"
 
 const PROSE_NUDGE_TEXT =
   "\n[Progress reminder: Do not output plain assistant text for progress updates during tool-calling turns. " +
-  "Emit intermediate progress exclusively via update_topic({ summary }) alongside your tool calls, " +
+  "Use update_topic({ summary }) sparingly only on major phase transitions (at most once every 4-6 tool turns), " +
   "and reserve plain assistant text strictly for the final answer or direct user-facing questions.]"
 
 const TOPIC_PARAMETERS = {
@@ -27,7 +25,7 @@ const TOPIC_PARAMETERS = {
     summary: {
       type: "string",
       description:
-        "One crisp Codex-style sentence in the user's language stating the concrete finding/root cause just confirmed and the immediate next step. Never restate a plan or repeat what you are still searching.",
+        "One crisp sentence in the user's language for a major phase transition (confirmed root cause before editing, edits done entering verification, or a real blocker). Do not call for minor command tweaks, retries, or routine lookups.",
     },
   },
   required: ["summary"],
@@ -41,12 +39,12 @@ export default function (pi: ExtensionAPI) {
     name: "update_topic",
     label: "Progress",
     description:
-      "Emit a single concise Codex-style progress sentence ({summary}) during multi-step work. " +
-      "Call once when starting multi-step work, whenever you confirm a concrete finding/root cause, right before edits/installs/commands that change state, or on a blocker. " +
-      "Use update_topic exclusively instead of plain assistant text for all intermediate progress updates during tool-calling turns; reserve plain text only for the final answer or direct user-facing questions. " +
-      "Never repeat what you are still searching without new facts.",
+      "Emit a sparse, phase-level progress sentence ({summary}) during long multi-step work. " +
+      "Call ONLY on major phase transitions (root cause confirmed before major edits, edits complete entering verification, or a real blocker)—at most once every 4-6 tool turns. " +
+      "Do NOT call for every 1-2 tool calls, minor command tweaks, retries, or small discoveries. " +
+      "Never emit plain assistant progress text during tool-calling turns; reserve plain text for the final answer or user-facing questions.",
     promptSnippet:
-      "Emit 1 concise Codex-style sentence ({summary}) at multi-step start, on concrete new findings, before state-changing actions, or on blockers (use instead of plain prose in tool turns).",
+      "Emit 1 concise sentence ({summary}) ONLY on major phase transitions or blockers (at most once every 4-6 tool turns; never plain prose in tool turns).",
     parameters: TOPIC_PARAMETERS as any,
     async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
       silentToolTurns = 0
