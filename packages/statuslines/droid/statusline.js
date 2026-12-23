@@ -58,7 +58,7 @@ const BRAND = [
   [/glm|zhipu/i, '\u{e1b7}', '#3b6ef5'],
   [/muse/i, '\u{e1b9}', '#0082fb'],
   [/qwen/i, '\u{e1b0}', '#615ced'],
-  [/kimi/i, '\u{e1a6}', '#1783ff'],
+  [/kimi/i, '\u{F30DD}', '#1783ff'],
   [/gpt|openai|\bo[0-9]/i, '\u{e1af}', '#10a37f'],
   [/codex/i, '\u{e1a1}', '#10a37f'],
   [/minimax/i, '\u{e1bc}', '#f23f5d'],

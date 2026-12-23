@@ -21,7 +21,7 @@ const brands = [
   [/glm|zhipu/i, '\ue1b7', '#3b6ef5'],
   [/muse/i, '\ue1b9', '#0082fb'],
   [/qwen/i, '\ue1b0', '#615ced'],
-  [/kimi/i, '\ue1a6', '#1783ff'],
+  [/kimi/i, '\u{F30DD}', '#1783ff'],
   [/gpt|openai|\bo[0-9]/i, '\ue1af', codexGreen],
   [/codex/i, '\ue1a1', codexGreen],
   [/minimax/i, '\ue1bc', '#f23f5d'],

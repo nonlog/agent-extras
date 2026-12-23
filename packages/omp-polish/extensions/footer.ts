@@ -74,7 +74,7 @@ const BRANDS: Brand[] = [
 	{ prefix: "gemini", icon: "\ue1ae", label: "Gemini", rgb: [66, 133, 244] },
 	{ prefix: "glm", icon: "\ue1b7", label: "GLM", rgb: [59, 110, 245] },
 	{ prefix: "muse", icon: "\ue1b9", label: "Muse", rgb: [0, 130, 251] },
-	{ prefix: "kimi", icon: "\ue1a6", label: "Kimi", rgb: [23, 131, 255] },
+	{ prefix: "kimi", icon: "\u{F30DD}", label: "Kimi", rgb: [23, 131, 255] },
 	{ prefix: "qwen", icon: "\ue1b0", label: "Qwen", rgb: [97, 92, 237] },
 	{ prefix: "grok", icon: "\ue1b1", label: "Grok", rgb: [201, 201, 209] },
 	{ prefix: "minimax", icon: "\ue1bc", label: "MiniMax", rgb: [242, 63, 93] },
