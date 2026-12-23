@@ -430,7 +430,7 @@ test("duplicated thinking echoed into assistant text is stripped in display and 
 	const partialPrefix = {
 		role: "assistant",
 		content: [
-			{ type: "thinking", thinking: `${reasoning}\n\nLet me extract strings from auth-session.jsc and ipc.jsc around machine info.` },
+			{ type: "thinking", thinking: `${reasoning.slice(0, -1)} and check the minidump.\n\nLet me extract strings from auth-session.jsc.` },
 			{ type: "text", text: reasoning },
 		],
 	};

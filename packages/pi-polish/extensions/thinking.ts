@@ -82,7 +82,7 @@ export function stripDuplicatedThinking(message: any): any {
 					}
 				}
 			}
-			const trimmedClean = cleaned.trim();
+			const trimmedClean = cleaned.trim().replace(/[.。!?…,:;]+$/, "");
 			if (
 				trimmedClean.length >= MIN_PARTIAL_PREFIX_CHARS &&
 				seenThinking.some((th) => th.startsWith(trimmedClean))
