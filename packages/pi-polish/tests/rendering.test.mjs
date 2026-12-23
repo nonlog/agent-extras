@@ -427,13 +427,33 @@ test("duplicated thinking echoed into assistant text is stripped in display and 
 	const exactDup = { role: "assistant", content: [{ type: "thinking", thinking: reasoning }, { type: "text", text: reasoning }] };
 	const doubled = { role: "assistant", content: [{ type: "thinking", thinking: reasoning }, { type: "text", text: reasoning + reasoning }] };
 	const prefixLeak = { role: "assistant", content: [{ type: "thinking", thinking: reasoning }, { type: "text", text: `${reasoning}机器是 18:07:56 发生 bugcheck。` }] };
+	const partialPrefix = {
+		role: "assistant",
+		content: [
+			{ type: "thinking", thinking: `${reasoning}\n\nLet me extract strings from auth-session.jsc and ipc.jsc around machine info.` },
+			{ type: "text", text: reasoning },
+		],
+	};
 	const shortThinking = { role: "assistant", content: [{ type: "thinking", thinking: "OK" }, { type: "text", text: "OK, checking now." }] };
 
 	assert.equal(stripDuplicatedThinking(exactDup).content.filter((c) => c.type === "text").length, 0);
 	assert.equal(stripDuplicatedThinking(doubled).content.filter((c) => c.type === "text").length, 0);
 	assert.equal(stripDuplicatedThinking(prefixLeak).content.find((c) => c.type === "text").text, "机器是 18:07:56 发生 bugcheck。");
+	assert.equal(stripDuplicatedThinking(partialPrefix).content.filter((c) => c.type === "text").length, 0);
 	assert.equal(stripDuplicatedThinking(shortThinking), shortThinking);
 	assert.equal(prefixLeak.content[1].text, `${reasoning}机器是 18:07:56 发生 bugcheck。`);
+});
+
+test("multi thinking preview wraps long single-paragraph thoughts and scrolls to the newest visual lines", async () => {
+	const f = await thinkingFixture("multi");
+	try {
+		const longThought = "Opening words of a very long single-paragraph DeepSeek reasoning chain that wraps across several visual lines and ends with FINAL_STREAMED_MARKER.";
+		const view = f.create([{ type: "thinking", thinking: longThought }]);
+		const rendered = view.render(44).map((l) => plain([l]).trim()).filter(Boolean);
+		assert.ok(rendered.length <= 3);
+		assert.match(rendered.join(" "), /FINAL_STREAMED_MARKER/);
+		assert.ok(!rendered[0].startsWith("Opening words"), "scrolled past the start of the long paragraph");
+	} finally { f.cleanup(); }
 });
 
 async function imageFixture() {

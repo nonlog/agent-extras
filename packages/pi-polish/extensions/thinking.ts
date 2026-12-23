@@ -10,19 +10,30 @@ const LABELS: Record<Mode, string> = { single: "单行预览", multi: "最近 3 
 const ORIGINAL = Symbol.for("pi-polish.thinking.original");
 const PATCHED = Symbol.for("pi-polish.patched");
 const MIN_DEDUPE_THINKING_CHARS = 16;
+const MIN_PARTIAL_PREFIX_CHARS = 48;
 
 /**
- * Some upstream reasoning endpoints (e.g. WorkBuddy's DeepSeek) intermittently echo the exact
- * `thinking` text into the subsequent `text` block (either verbatim, doubled, or prepended to the
- * real answer with no separator). Strip those exact duplicated prefixes without mutating the
- * original message object.
+ * Some upstream reasoning endpoints (e.g. WorkBuddy's DeepSeek) intermittently echo the turn's
+ * `thinking` text into the subsequent `text` block — verbatim, doubled, prepended to the real
+ * answer with no separator, or truncated to the leading paragraph/prefix of `thinking`.
+ * Strip those duplicated prefixes without mutating the original message object.
  */
 export function stripDuplicatedThinking(message: any): any {
 	if (!message || message.role !== "assistant" || !Array.isArray(message.content)) return message;
 	const seenThinking: string[] = [];
+	const seenParagraphs: string[] = [];
 	const currentRun: string[] = [];
 	let changed = false;
 	const nextContent: any[] = [];
+
+	const addParagraphs = (text: string) => {
+		for (const para of text.split(/\r?\n\s*\r?\n/)) {
+			const trimmed = para.trim();
+			if (trimmed.length >= MIN_PARTIAL_PREFIX_CHARS && !seenParagraphs.includes(trimmed)) {
+				seenParagraphs.push(trimmed);
+			}
+		}
+	};
 
 	const flushRun = () => {
 		if (!currentRun.length) return;
@@ -43,6 +54,7 @@ export function stripDuplicatedThinking(message: any): any {
 				if (trimmed.length >= MIN_DEDUPE_THINKING_CHARS && !seenThinking.includes(trimmed)) {
 					seenThinking.push(trimmed);
 				}
+				addParagraphs(trimmed);
 			}
 			nextContent.push(part);
 			continue;
@@ -61,6 +73,21 @@ export function stripDuplicatedThinking(message: any): any {
 						break;
 					}
 				}
+				if (stripped) continue;
+				for (const para of seenParagraphs) {
+					if (cleaned.startsWith(para)) {
+						cleaned = cleaned.slice(para.length).trimStart();
+						stripped = true;
+						break;
+					}
+				}
+			}
+			const trimmedClean = cleaned.trim();
+			if (
+				trimmedClean.length >= MIN_PARTIAL_PREFIX_CHARS &&
+				seenThinking.some((th) => th.startsWith(trimmedClean))
+			) {
+				cleaned = "";
 			}
 			if (cleaned !== initial) {
 				changed = true;
@@ -154,31 +181,34 @@ export default function registerThinking(pi: ExtensionAPI, configPath = join(get
 			if (!(child instanceof MouseRegion)) continue;
 			const run = runs[index++];
 			if (!run?.hidden) continue;
+			const limit = mode === "single" ? 1 : 3;
 			const lines = stripTerminalSequences(run.text).split(/\r?\n/)
 				.map((line) => replaceControlCharacters(line).trim()).filter(Boolean);
-			const rows = mode === "single" ? lines.slice(-1) : lines.slice(-3);
-			const previews = rows.map((row) => ({
-				width: visibleWidth(row),
-				markdown: new Markdown(row, 0, 0, this.markdownTheme, {
-					color: (text) => ui?.theme.fg("thinkingText", text) ?? text,
-					italic: true,
-				}),
+			const rows = lines.slice(-limit);
+			const previews = rows.map((row) => new Markdown(row, 0, 0, this.markdownTheme, {
+				color: (text) => ui?.theme.fg("thinkingText", text) ?? text,
+				italic: true,
 			}));
 			const invalidate = child.invalidate.bind(child);
 			child.invalidate = () => {
 				invalidate();
-				for (const preview of previews) preview.markdown.invalidate();
+				for (const markdown of previews) markdown.invalidate();
 			};
 			const padding = this.outputPad;
 			child.render = (width: number) => {
 				const available = Math.max(0, width - 2 * padding);
 				if (!available) return [];
-				return previews.map((preview) => {
-					// Render formatting before clipping, so truncation never exposes Markdown delimiters.
-					const row = preview.markdown.render(Math.max(available, preview.width))
-						.filter((line) => stripTerminalSequences(line).trim()).join(" ");
-					return " ".repeat(padding) + truncateToWidth(row, available) + " ".repeat(padding);
-				});
+				// Wrap at the actual terminal width and keep the latest visual lines so long
+				// single-paragraph thoughts scroll live instead of freezing on their first ~95 chars.
+				const visual: string[] = [];
+				for (const markdown of previews) {
+					for (const line of markdown.render(available)) {
+						if (stripTerminalSequences(line).trim()) visual.push(line);
+					}
+				}
+				return visual.slice(-limit).map((line) =>
+					" ".repeat(padding) + truncateToWidth(line, available) + " ".repeat(padding),
+				);
 			};
 		}
 	};
