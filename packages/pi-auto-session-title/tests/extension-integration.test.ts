@@ -254,4 +254,37 @@ process.env.PI_AUTO_TITLE_MODEL = "www/title-primary:low";
 
 process.env.PI_AUTO_TITLE_MODEL = "current";
 delete process.env.PI_AUTO_TITLE_TIMEOUT_MS;
+
+{
+  // Prefer streamSimple().result() when available so reasoning level is translated,
+  // and allocate 1024 maxTokens for reasoning models (96 for non-reasoning).
+  const streamSimpleCalls: Array<{ id: string; maxTokens?: number; reasoning?: string }> = [];
+  const h = makeHarness({
+    sessionModel: {
+      provider: "www",
+      id: "gemini-4-neon",
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+    },
+  });
+  (h.ctx.modelRegistry as any).streamSimple = (model: any, _context: unknown, callOptions: any) => {
+    streamSimpleCalls.push({ id: model.id, maxTokens: callOptions?.maxTokens, reasoning: callOptions?.reasoning });
+    return { result: async () => ({ content: [{ type: "text", text: "搜索项目记忆并接手" }] }) };
+  };
+  await h.emit("session_start", { reason: "new" });
+  h.entries.push({ type: "message", message: { role: "user", content: "搜索此项目的记忆，获取上下文，接手此项目" } });
+  await h.emit("before_agent_start", { prompt: "搜索此项目的记忆，获取上下文，接手此项目" });
+  await settle();
+  assert.equal(h.name, "搜索项目记忆并接手");
+  assert.equal(h.completeCalls, 0);
+  assert.deepEqual(streamSimpleCalls, [{ id: "gemini-4-neon", maxTokens: 1024, reasoning: "low" }]);
+
+  // Non-reasoning model keeps maxTokens: 96
+  h.ctx.model = { provider: "custom", id: "plain-chat", reasoning: false };
+  const retitle = h.commands.get("retitle");
+  assert.ok(retitle);
+  await retitle.handler("", h.ctx);
+  assert.deepEqual(streamSimpleCalls[1], { id: "plain-chat", maxTokens: 96, reasoning: undefined });
+}
+
 console.log("extension integration tests passed");

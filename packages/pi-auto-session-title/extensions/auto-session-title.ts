@@ -204,16 +204,17 @@ async function requestModelTitle(
   });
 
   try {
-    const request = ctx.modelRegistry.complete(
-      resolved.model,
-      { systemPrompt: titleSystemPrompt(config.maxLength), messages: [message] },
-      {
-        maxTokens: 96,
-        cacheRetention: "none",
-        signal: controller.signal,
-        ...(resolved.thinking && resolved.thinking !== "off" ? { reasoning: resolved.thinking } : {}),
-      } as any,
-    );
+    const isReasoning = Boolean((resolved.model as ModelWithThinkingMetadata).reasoning);
+    const requestContext = { systemPrompt: titleSystemPrompt(config.maxLength), messages: [message] };
+    const requestOptions = {
+      maxTokens: isReasoning ? 1024 : 96,
+      cacheRetention: "none",
+      signal: controller.signal,
+      ...(resolved.thinking && resolved.thinking !== "off" ? { reasoning: resolved.thinking } : {}),
+    } as any;
+    const request = typeof ctx.modelRegistry.streamSimple === "function"
+      ? ctx.modelRegistry.streamSimple(resolved.model, requestContext, requestOptions).result()
+      : ctx.modelRegistry.complete(resolved.model, requestContext, requestOptions);
     const response = await Promise.race([request, timeout]);
     return sanitizeTitle(extractAssistantText(response), config.maxLength);
   } finally {

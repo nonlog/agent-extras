@@ -27,6 +27,7 @@ declare module "@earendil-works/pi-coding-agent" {
   export interface ModelRegistryView {
     find(provider: string, modelId: string): Model<any> | undefined;
     complete(model: Model<any>, context: unknown, options?: unknown): Promise<unknown>;
+    streamSimple?(model: Model<any>, context: unknown, options?: unknown): { result(): Promise<unknown> };
   }
 
   export interface ExtensionUIContext {
