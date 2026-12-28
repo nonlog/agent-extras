@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { visibleWidth } from "@earendil-works/pi-tui";
+const visibleWidth = (s) => Bun.stringWidth(s);
 import updateTopic from "../extensions/update-topic.ts";
 
 function register() {
@@ -16,6 +16,7 @@ function register() {
 test("registers update_topic, updates status, renders cleanly, and clears on agent_end", async () => {
   const { registered, handlers } = register();
   assert.equal(registered?.name, "update_topic");
+  assert.equal(registered?.renderShell, "self");
 
   let lastStatus = null;
   const ctx = { ui: { setStatus(k, v) { lastStatus = [k, v]; } } };
@@ -24,8 +25,8 @@ test("registers update_topic, updates status, renders cleanly, and clears on age
   assert.deepEqual(res.details, { title: "排查配置", summary: "正在检查设置文件。" });
   assert.deepEqual(lastStatus, ["topic", "排查配置"]);
 
-  const lines = registered.renderCall({ title: "排查配置", summary: "正在检查设置文件。" }, { bold: (s) => `**${s}**` }).render(80);
-  assert.deepEqual(lines, ["**排查配置**", "正在检查设置文件。"]);
+  const lines = registered.renderCall({ title: "排查配置", summary: "正在检查设置文件。" }, { bold: (s) => `**${s}**`, fg: (_c, s) => s }).render(80);
+  assert.deepEqual(lines, ["▎ **排查配置**", "▎ 正在检查设置文件。"]);
 
   handlers.agent_end?.({}, ctx);
   assert.deepEqual(lastStatus, ["topic", undefined]);

@@ -1,22 +1,97 @@
 // Registers a lightweight `update_topic(summary)` Codex-style commentary tool
 // plus silent-turn (every 6 rounds) and plain-prose nudges so all models emit
 // sparse, phase-level progress updates via `update_topic` without chattering.
-// Adapted for both native Pi TUI and Tern/tpi (`tern-agents-ui`).
+// Dual-host compatible with both Pi TUI / Tern and Oh My Pi (OMP).
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui"
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
+
+function charDisplayWidth(cp: number): number {
+  if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return 0
+  if (
+    cp >= 0x1100 &&
+    (cp <= 0x115f ||
+      cp === 0x2329 ||
+      cp === 0x232a ||
+      (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+      (cp >= 0xac00 && cp <= 0xd7a3) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0xfe10 && cp <= 0xfe19) ||
+      (cp >= 0xfe30 && cp <= 0xfe6f) ||
+      (cp >= 0xff00 && cp <= 0xff60) ||
+      (cp >= 0xffe0 && cp <= 0xffe6) ||
+      (cp >= 0x1f300 && cp <= 0x1faff) ||
+      (cp >= 0x20000 && cp <= 0x3fffd))
+  ) {
+    return 2
+  }
+  return 1
+}
+
+function visibleCols(s: string): number {
+  const g = globalThis as any
+  if (typeof g.Bun?.stringWidth === "function") return g.Bun.stringWidth(s)
+  const plain = s.replace(ANSI_RE, "")
+  let w = 0
+  for (const ch of plain) w += charDisplayWidth(ch.codePointAt(0) ?? 0)
+  return w
+}
+
+function wrapTextWithAnsi(text: string, maxCols: number): string[] {
+  const limit = Math.max(1, maxCols)
+  const out: string[] = []
+  for (const rawLine of String(text ?? "").split("\n")) {
+    if (!rawLine || visibleCols(rawLine) <= limit) {
+      out.push(rawLine)
+      continue
+    }
+    let cur = ""
+    let cols = 0
+    let activeAnsi = ""
+    let i = 0
+    while (i < rawLine.length) {
+      ANSI_RE.lastIndex = i
+      const esc = ANSI_RE.exec(rawLine)
+      if (esc && esc.index === i) {
+        cur += esc[0]
+        activeAnsi = esc[0] === "\x1b[0m" ? "" : activeAnsi + esc[0]
+        i += esc[0].length
+        continue
+      }
+      const cp = rawLine.codePointAt(i)!
+      const ch = String.fromCodePoint(cp)
+      const cw = visibleCols(ch)
+      if (cols + cw > limit && cols > 0) {
+        out.push(activeAnsi ? cur + "\x1b[0m" : cur)
+        cur = activeAnsi + ch
+        cols = cw
+      } else {
+        cur += ch
+        cols += cw
+      }
+      i += ch.length
+    }
+    if (cur) out.push(cur)
+  }
+  return out.length > 0 ? out : [""]
+}
 
 const SILENT_TURNS_BEFORE_NUDGE = 6
 
 const SILENT_NUDGE_TEXT =
   "\n[Progress reminder: You have run 6 consecutive silent tool rounds. " +
-  "If you are transitioning to a new major phase or have a key finding, call update_topic({ summary }) " +
-  "with ONE crisp sentence in the user's language (otherwise stay silent and do not emit plain text progress).]"
+  "If you have a concrete finding or are starting a new phase, call update_topic({ summary }) " +
+  "with ONE crisp sentence in the user's language (never plain assistant text).]"
 
 const PROSE_NUDGE_TEXT =
-  "\n[Progress reminder: Do not output plain assistant text for progress updates during tool-calling turns. " +
-  "Use update_topic({ summary }) sparingly only on major phase transitions (at most once every 4-6 tool turns), " +
-  "and reserve plain assistant text strictly for the final answer or direct user-facing questions.]"
+  "\n[RULE VIOLATION: You just emitted plain assistant text during a tool-calling turn. " +
+  "Do not output plain assistant text alongside tool calls. " +
+  "Send phase updates exclusively via update_topic({ summary: \"<1 sentence in user's language>\" }); " +
+  "on routine tool calls, emit zero plain text and reserve plain text strictly for the final answer.]"
+
+const OMP_PROGRESS_GUIDELINE =
+  "<progress_reporting>\n" +
+  "- Prefer calling update_topic({ summary }) as a direct top-level tool call (you may emit it in parallel alongside other tools in the same turn) on major phase shifts, and never emit plain assistant text during tool-calling turns.\n" +
+  "</progress_reporting>"
 
 const TOPIC_PARAMETERS = {
   type: "object",
@@ -25,50 +100,64 @@ const TOPIC_PARAMETERS = {
     summary: {
       type: "string",
       description:
-        "One crisp sentence in the user's language for a major phase transition (confirmed root cause before editing, edits done entering verification, or a real blocker). Do not call for minor command tweaks, retries, or routine lookups.",
+        "One crisp sentence in the user's language reporting a phase transition (root cause confirmed, starting edits, entering verification, or a blocker).",
     },
   },
   required: ["summary"],
 } as const
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: any) {
+  const isOmpHost = typeof pi?.pi?.getAgentDir === "function"
+  if (isOmpHost) pi.setLabel?.("pi-update-topic")
+
   let silentToolTurns = 0
   let nudgeMode: "silent" | "prose" | null = null
 
   pi.registerTool({
     name: "update_topic",
     label: "Progress",
+    loadMode: "essential",
     description:
-      "Emit a sparse, phase-level progress sentence ({summary}) during long multi-step work. " +
-      "Call ONLY on major phase transitions (root cause confirmed before major edits, edits complete entering verification, or a real blocker)—at most once every 4-6 tool turns. " +
-      "Do NOT call for every 1-2 tool calls, minor command tweaks, retries, or small discoveries. " +
-      "Never emit plain assistant progress text during tool-calling turns; reserve plain text for the final answer or user-facing questions.",
+      "The ONLY allowed way to share intermediate progress updates during tool-calling turns. " +
+      "Call update_topic({ summary }) with 1 crisp sentence in the user's language on phase transitions (root cause confirmed, starting edits, entering verification, or a blocker; roughly every 4-6 tool turns). " +
+      "Never output plain assistant progress text alongside tool calls; reserve plain text strictly for the final answer or user-facing questions.",
     promptSnippet:
-      "Emit 1 concise sentence ({summary}) ONLY on major phase transitions or blockers (at most once every 4-6 tool turns; never plain prose in tool turns).",
+      "ONLY allowed channel for intermediate progress ({summary}, 1 sentence in user's language on phase shifts; zero plain text in tool turns).",
+    promptGuidelines: [
+      "Prefer calling update_topic({ summary }) as a direct top-level tool call (you may emit it in parallel alongside codemode or other tools in the same turn) on major phase shifts, and never emit plain assistant text during tool-calling turns.",
+    ],
     parameters: TOPIC_PARAMETERS as any,
+    renderShell: "self",
     async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
       silentToolTurns = 0
       nudgeMode = null
       const title = typeof params?.title === "string" ? params.title.trim() : ""
       const summary = typeof params?.summary === "string" ? params.summary.trim() : ""
-      const status = title || (summary.length > 48 ? summary.slice(0, 48) + "…" : summary)
-      if (status) {
-        try {
-          ctx?.ui?.setStatus?.("topic", status)
-        } catch {}
+      if (!isOmpHost) {
+        const status = title || (summary.length > 48 ? summary.slice(0, 48) + "…" : summary)
+        if (status) {
+          try {
+            ctx?.ui?.setStatus?.("topic", status)
+          } catch {}
+        }
       }
       return {
         content: [{ type: "text", text: "ok" }],
         details: { title, summary },
       }
     },
-    renderCall(args: any, theme: any) {
+    ...(isOmpHost ? {} : { renderCall(args: any, theme: any) {
       const title = typeof args?.title === "string" ? args.title.trim() : ""
       const summary = typeof args?.summary === "string" ? args.summary.trim() : ""
       const head = title ? (theme?.bold ? theme.bold(title) : title) : ""
-      const text = head && summary ? `${head}\n${summary}` : (summary || head || "Progress")
+      const body = head && summary ? `${head}\n${summary}` : (summary || head || "Progress")
+      const bar = theme?.fg ? theme.fg("accent", "▎") : "▎"
       return {
-        render: (width: number) => wrapTextWithAnsi(text, Math.max(1, width)),
+        render: (width: number) => {
+          const innerWidth = Math.max(1, width - 2)
+          const wrapped = wrapTextWithAnsi(body, innerWidth)
+          return wrapped.map((line) => `${bar} ${line}`)
+        },
         invalidate: () => {},
       }
     },
@@ -77,8 +166,16 @@ export default function (pi: ExtensionAPI) {
         render: () => [],
         invalidate: () => {},
       }
-    },
+    } }),
   } as any)
+
+  if (isOmpHost) {
+    pi.on("before_agent_start", async (event: any) => {
+      if (!Array.isArray(event?.systemPrompt)) return
+      if (event.systemPrompt.some((s: unknown) => typeof s === "string" && s.includes("<progress_reporting>"))) return
+      return { systemPrompt: [...event.systemPrompt, OMP_PROGRESS_GUIDELINE] }
+    })
+  }
 
   pi.on("agent_start", () => {
     silentToolTurns = 0
@@ -121,6 +218,13 @@ export default function (pi: ExtensionAPI) {
   })
 
   pi.on("tool_result", (event: any) => {
+    if (event?.toolName === "codemode") {
+      const calls = event?.details?.calls ?? event?.nestedCalls ?? []
+      if (Array.isArray(calls) && calls.some((c: any) => c?.name === "update_topic" && c?.status !== "error")) {
+        silentToolTurns = 0
+        if (nudgeMode === "silent") nudgeMode = null
+      }
+    }
     if (!nudgeMode) return
     if (event?.parentToolCallId) return
     if (event?.toolName === "update_topic") return

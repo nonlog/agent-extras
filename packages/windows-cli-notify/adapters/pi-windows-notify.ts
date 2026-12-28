@@ -82,7 +82,10 @@ async function notify(payload: Record<string, unknown>): Promise<void> {
   });
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: any) {
+  const isOmpHost = typeof pi?.pi?.getAgentDir === "function";
+  if (isOmpHost) pi.setLabel?.("windows-cli-notify");
+  const sourceName = isOmpHost ? "OMP" : "Pi";
   let lastAssistantMessage = "";
   let lastCwd = "";
 
@@ -98,29 +101,31 @@ export default function (pi: ExtensionAPI) {
     lastCwd = ctx.cwd;
   });
 
-  pi.events.on(ASK_USER_PROMPT_EVENT, (data) => {
+  pi.events?.on?.(ASK_USER_PROMPT_EVENT, (data: unknown) => {
     const message = questionSummary(data);
     if (!message) return;
     void notify({
-      source: "Pi",
+      source: sourceName,
       event: "needs_input",
-      title: "Pi needs input",
+      title: `${sourceName} needs input`,
       message,
       cwd: lastCwd || process.cwd(),
     }).catch(() => {});
   });
 
-  pi.on("agent_settled", async (_event, ctx) => {
+  const sendComplete = async (_event: any, ctx: any) => {
     const message = lastAssistantMessage.trim();
     if (!message) return;
     const cwd = lastCwd || ctx.cwd;
     lastAssistantMessage = "";
     await notify({
-      source: "Pi",
+      source: sourceName,
       event: "complete",
-      title: "Pi completed",
+      title: `${sourceName} completed`,
       message,
       cwd,
     });
-  });
+  };
+  pi.on("agent_settled", sendComplete);
+  if (isOmpHost) pi.on("agent_end", sendComplete);
 }

@@ -94,3 +94,41 @@ test("clears owned forced content for missing or invalid configuration, includin
   assert.equal(harness.event.systemPromptOptions.forceSystemPrompt, "");
   assert.equal(harness.event.systemPromptOptions.sections.vendor_model, undefined);
 });
+
+test("OMP host injects <vendor_model> into systemPrompt array and resets thinking effort on model_select", async () => {
+  const ompDir = await mkdtemp(join(tmpdir(), "omp-model-prompts-"));
+  try {
+    await mkdir(join(ompDir, "model-prompts"));
+    await writeFile(join(ompDir, "model-prompts/flash.md"), "OMP {{model_name}} instructions");
+    await writeFile(join(ompDir, "model-prompts.json"), JSON.stringify({
+      "www/muse-ember-1.1": "model-prompts/flash.md",
+      "www/kimi-k3.2-flash": "model-prompts/flash.md",
+    }));
+    const handlers = new Map();
+    const levels = [];
+    extension({
+      pi: {
+        getAgentDir: () => ompDir,
+        settings: {},
+        cfgDefaultThinkingLevel: { get: () => "medium" },
+      },
+      setLabel() {},
+      setThinkingLevel(lv) { levels.push(lv); },
+      on(ev, cb) { handlers.set(ev, cb); },
+    });
+    handlers.get("session_start")({}, { model: { provider: "www", id: "muse-ember-1.1", name: "Muse Ember 1.1" } });
+    assert.deepEqual(levels, ["max"]);
+    handlers.get("model_select")({}, { model: { provider: "www", id: "kimi-k3.2-flash", name: "Kimi K3.2 Flash" } });
+    assert.deepEqual(levels, ["max", "medium"]);
+    const res = await handlers.get("before_agent_start")(
+      { systemPrompt: ["base-sys", "<vendor_model>\nstale\n</vendor_model>"] },
+      { model: { provider: "www", id: "kimi-k3.2-flash", name: "Kimi K3.2 Flash" } },
+    );
+    assert.deepEqual(res.systemPrompt, [
+      "base-sys",
+      "<vendor_model>\nOMP Kimi K3.2 Flash instructions\n</vendor_model>",
+    ]);
+  } finally {
+    await rm(ompDir, { recursive: true, force: true });
+  }
+});

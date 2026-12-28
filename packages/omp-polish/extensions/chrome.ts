@@ -1,17 +1,21 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ComposerChromeContext, ComposerShape, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import {
+	formatTokensCompact,
+	installClaudePainters,
+	isClaudePaintersInstalled,
+	REPLY_MARKER,
+	WORKING_STATE_KEY,
+	type WorkingStateSnapshot,
+} from "./painters.js";
+import { cleanAssistantTextForDisplay, registerThinking } from "./thinking.js";
 
 const SPINNER_VERB = Symbol.for("pi-spinner-verbs.verb");
 const SPINNER_VERB_CONSUMER = Symbol.for("pi-spinner-verbs.verb.consumer");
-const WORKING_PAINTER_PATCHED = Symbol.for("omp-polish.working-spinner.patched");
-// ✱ rather than ✳, which Windows Terminal draws as a green emoji (same cadence as pi-polish / Claude Code)
-const CLAUDE_SPINNER_FRAMES = ["·", "✢", "✱", "✶", "✻", "✽", "✻", "✶", "✱", "✢"] as const;
-const CLAUDE_SPINNER_MS = 120;
 const WORKING_LEAD_RE = /^(\s*)(?:\x1b\[[0-9;]*m)*\s*[^\s\x1b]+(?:\x1b\[[0-9;]*m)* /;
-const REPLY_MARKER = "●";
 const BLOCK_MARKDOWN_RE = /^(?:#{1,6}\s|```|~~~|>\s|[-*+]\s|\d+\.\s|\|)/;
 const SPINNER_VERBS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "spinner-verbs");
 const OMP_POLISH_CONFIG = join(homedir(), ".omp", "agent", "omp-polish.json");
@@ -30,10 +34,6 @@ interface ResolvedSpinnerConfig {
 	source: string;
 	label: string;
 	verbs: string[];
-}
-
-function formatTokens(n: number): string {
-	return n < 1000 ? `${n}` : `${(n / 1000).toFixed(1)}k`;
 }
 
 function readJsonFile(path: string): Record<string, unknown> | undefined {
@@ -164,9 +164,9 @@ function pickRandomVerb(verbs: readonly string[], previous?: string): string | u
 }
 
 /**
- * Claude Code-style `● ` marker on assistant reply text blocks.
- * Preserves block-level Markdown (headings, lists, code fences, tables, quotes) by placing
- * `●` on its own leading line when a block starts with block syntax.
+ * Fallback Markdown `● ` formatter when terminal role painters are not active (e.g. Tern TSP or unit tests).
+ * When `installClaudePainters()` is active in a terminal, `paintClaudeAssistant` draws `● ` into a dedicated
+ * 2-column hanging gutter so block Markdown (`## Heading`, `- list`, code fences) aligns cleanly without `●\n\n`.
  */
 export function formatClaudeAssistantText(text: string): string | undefined {
 	if (!text || !text.trim()) return undefined;
@@ -176,12 +176,22 @@ export function formatClaudeAssistantText(text: string): string | undefined {
 	return `${REPLY_MARKER} ${trimmed}`;
 }
 
+function isTernHost(): boolean {
+	return Boolean(
+		process.env.TERN_PANE ||
+			process.env.TERN_PANE_SOCKET ||
+			process.env.TERN_SESSION ||
+			process.env.TERN_PANE_ID ||
+			process.env.TERM_PROGRAM === "Tern",
+	);
+}
+
 function toolPhase(name: string, args: any): string {
 	const rawPath = String(args?.path ?? args?.file_path ?? "");
 	const file = rawPath.split(/[\\/]/).pop() ?? "";
 	switch (name) {
 		case "bash":
-			return `Running ${String(args?.command ?? "").split(/\r?\n/)[0].slice(0, 60)}`;
+			return `Running ${String(args?.command ?? "").split(/\r?\n/)[0]!.slice(0, 60)}`;
 		case "read":
 			return file ? `Reading ${file}` : "Reading file";
 		case "edit":
@@ -203,14 +213,15 @@ function toolPhase(name: string, args: any): string {
 }
 
 function fullRule(cx: ComposerChromeContext): string {
-	return cx.theme.fg("borderMuted", cx.box.horizontal.repeat(cx.width));
+	// Use cx.border(...) so ! bash mode paints pink (#fd5db1) and normal mode paints #888888
+	return cx.border(cx.box.horizontal.repeat(cx.width));
 }
 
-/** Claude Code-style composer shape with ❯ prompt and no built-in status bar (replaced by omp-polish footer). */
+/** Claude Code-style composer shape: full-width top/bottom horizontal rules, ❯ prompt at col 0, no built-in status band. */
 const polishComposerShape: ComposerShape & { readonly label: string } = {
 	id: "omp-polish",
-	label: "OMP Polish (Claude)",
-	description: "Clean horizontal rules with ❯ prompt; hides built-in status band for omp-polish footer",
+	label: "OMP Polish (Claude Code)",
+	description: "Claude Code horizontal rules (#888888, pink in ! bash mode) with ❯ prompt and omp-polish 2-line footer",
 	bottomBar: "none",
 	sideBorders: false,
 	gutter: "❯ ",
@@ -225,74 +236,60 @@ const polishComposerShape: ComposerShape & { readonly label: string } = {
 export function replaceWorkingLeadWithSpinner(row: string, spinner: string): string {
 	if (!row) return row;
 	if (WORKING_LEAD_RE.test(row)) {
-		return row.replace(WORKING_LEAD_RE, (_m, pad: string) => `${pad} ${spinner} `);
+		return row.replace(WORKING_LEAD_RE, (_m, pad: string) => `${pad}${spinner} `);
 	}
-	return ` ${spinner} ${row}`;
-}
-
-function resolvePiTuiPaintModule(): string | undefined {
-	if (typeof Bun === "undefined" || typeof Bun.resolveSync !== "function") return undefined;
-	const candidates = [
-		Bun.main,
-		process.argv[1],
-		fileURLToPath(import.meta.url),
-	].filter((p): p is string => typeof p === "string" && p.length > 0 && !p.endsWith("[eval]"));
-
-	for (const entry of candidates) {
-		try {
-			const real = existsSync(entry) ? realpathSync(entry) : entry;
-			const resolved = Bun.resolveSync("@oh-my-pi/pi-tui/term/paint", dirname(real));
-			if (resolved) return resolved;
-		} catch {
-			// Try next candidate.
-		}
-	}
-	return undefined;
-}
-
-async function installClaudeWorkingSpinner(): Promise<void> {
-	if (process.env.OMP_POLISH_SPINNER === "0") return;
-	try {
-		const target = resolvePiTuiPaintModule() ?? "@oh-my-pi/pi-tui/term/paint";
-		const mod = await import(target);
-		const defineRolePainter = mod?.defineRolePainter;
-		const painterFor = mod?.painterFor;
-		if (typeof defineRolePainter !== "function" || typeof painterFor !== "function") return;
-		const probe = { kind: "row", props: () => ({ role: "omp.working" }) };
-		const original = painterFor(probe as any);
-		if (typeof original !== "function" || (original as any)[WORKING_PAINTER_PATCHED]) return;
-		const wrapped: any = (node: any, cx: any) => {
-			const block = original(node, cx);
-			const term = node?.props?.()?.term;
-			if (term?.look !== "working" || !Array.isArray(block?.rows) || block.rows.length < 2) return block;
-			const now = typeof cx?.now === "function" ? cx.now(!cx.reduceMotion) : Date.now();
-			const idx = cx?.reduceMotion ? 4 : Math.floor(now / CLAUDE_SPINNER_MS) % CLAUDE_SPINNER_FRAMES.length;
-			const glyph = CLAUDE_SPINNER_FRAMES[idx] ?? "✻";
-			const styled = typeof cx?.theme?.fg === "function" ? cx.theme.fg("accent", glyph) : glyph;
-			const rows = [...block.rows];
-			rows[1] = replaceWorkingLeadWithSpinner(rows[1], styled);
-			return { ...block, rows };
-		};
-		wrapped[WORKING_PAINTER_PATCHED] = true;
-		defineRolePainter("row", "omp.working", wrapped);
-	} catch {
-		// Outside OMP runtime (e.g., standalone bun test) or API mismatch: keep OMP default working row.
-	}
+	return `${spinner} ${row}`;
 }
 
 export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLISH_CONFIG) {
 	pi.setLabel("omp-polish: chrome");
 	pi.registerComposerShape(polishComposerShape);
-	pi.registerAssistantTextRenderer(({ text }) => formatClaudeAssistantText(text));
+	void installClaudePainters();
+
+	registerThinking(pi, configPath);
+
+	pi.registerAssistantTextRenderer((context: any) => {
+		const cleaned = cleanAssistantTextForDisplay(context);
+		const effective = cleaned !== undefined ? cleaned : context.text;
+		if (!effective || !effective.trim()) return cleaned === "" ? "" : undefined;
+		// When terminal role painters are active (non-Tern), paintClaudeAssistant draws ● in a 2-col gutter.
+		if (isClaudePaintersInstalled() && !isTernHost()) {
+			return cleaned;
+		}
+		const formatted = formatClaudeAssistantText(effective);
+		return formatted ?? cleaned;
+	});
 
 	let spinnerConfig = loadActiveSpinnerConfig(configPath);
 	let activeVerb: string | undefined;
+	let startedAt = 0;
 	let tokens = 0;
 	let streamed = 0;
 	let phase = "Thinking";
 	let lastWorkingMsg: string | undefined;
 	let lastStreamUpdateAt = 0;
 	let warnedDisabledAssistantText = false;
+
+	const getLabel = (): string => {
+		const verb = ((globalThis as any)[SPINNER_VERB] as string | undefined) ?? activeVerb;
+		return verb ? `${verb}…` : `${phase}…`;
+	};
+
+	const getOutTokens = (): number => tokens + Math.round(streamed / 4);
+
+	const publishWorkingState = (active: boolean) => {
+		if (!active) {
+			delete (globalThis as any)[WORKING_STATE_KEY];
+			return;
+		}
+		const snapshot: WorkingStateSnapshot = {
+			active: true,
+			startedAt,
+			getLabel,
+			getTokens: getOutTokens,
+		};
+		(globalThis as any)[WORKING_STATE_KEY] = snapshot;
+	};
 
 	const rotateVerb = () => {
 		const next = pickRandomVerb(spinnerConfig.verbs, activeVerb);
@@ -306,11 +303,10 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 
 	const show = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		const verb = ((globalThis as any)[SPINNER_VERB] as string | undefined) ?? activeVerb;
-		const outTokens = tokens + Math.round(streamed / 4);
-		const label = verb ? `${verb}…` : `${phase}…`;
-		// Plain text (no raw ANSI) so both Tern native UI and terminal shimmer render cleanly.
-		const next = outTokens > 0 ? `${label} · ↓ ${formatTokens(outTokens)} tokens` : label;
+		publishWorkingState(true);
+		const label = getLabel();
+		const outTokens = getOutTokens();
+		const next = outTokens > 0 ? `${label} · ↓ ${formatTokensCompact(outTokens)} tokens` : label;
 		if (next === lastWorkingMsg) return;
 		lastWorkingMsg = next;
 		ctx.ui.setWorkingMessage(next);
@@ -319,12 +315,13 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 	const clearWorking = (ctx?: ExtensionContext) => {
 		activeVerb = undefined;
 		lastWorkingMsg = undefined;
+		publishWorkingState(false);
 		delete (globalThis as any)[SPINNER_VERB];
 		if (ctx?.hasUI) ctx.ui.setWorkingMessage();
 	};
 
 	pi.registerCommand("spinner-verbs", {
-		description: "View or switch omp-polish spinner verb packs (e.g. /spinner-verbs breaking-bad | off)",
+		description: "View or switch omp-polish spinner verb packs (e.g. /spinner-verbs breaking-bad | claude-code | off)",
 		getArgumentCompletions: (prefix: string) => {
 			const choices = [...listSpinnerVerbPacks(), "off"];
 			const lower = prefix.trim().toLowerCase();
@@ -358,17 +355,20 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
-		await installClaudeWorkingSpinner();
-		spinnerConfig = loadActiveSpinnerConfig(configPath);
-		(globalThis as any)[SPINNER_VERB_CONSUMER] = true;
 		if (process.env.OMP_POLISH_COMPOSER !== "0") {
 			ctx.ui.composer?.setShape("omp-polish");
 		}
+		await installClaudePainters();
+		if (process.stdout?.isTTY && !isTernHost() && process.env.OMP_POLISH_BAR_CURSOR !== "0") {
+			process.stdout.write("\x1b[5 q");
+		}
+		spinnerConfig = loadActiveSpinnerConfig(configPath);
+		(globalThis as any)[SPINNER_VERB_CONSUMER] = true;
 		const enabled = pi.pi?.cfgExtensionAssistantTextRenderers?.get?.(pi.pi.settings);
 		if (enabled === false && !warnedDisabledAssistantText) {
 			warnedDisabledAssistantText = true;
 			ctx.ui.notify(
-				"omp-polish: 请在 ~/.omp/agent/config.yml 开启 extensionRenderers.assistantText: true 以启用 Claude Code 风格回复标记 (●)。",
+				"omp-polish: 请在 ~/.omp/agent/config.yml 开启 extensionRenderers.assistantText: true 以启用思考去重与 Claude Code 回复样式。",
 				"warning",
 			);
 		}
@@ -376,6 +376,7 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 
 	pi.on("agent_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
+		startedAt = Date.now();
 		tokens = 0;
 		streamed = 0;
 		phase = "Thinking";
@@ -433,6 +434,9 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 
 	pi.on("session_shutdown", async () => {
 		clearWorking();
+		if (process.stdout?.isTTY && !isTernHost() && process.env.OMP_POLISH_BAR_CURSOR !== "0") {
+			process.stdout.write("\x1b[0 q");
+		}
 		delete (globalThis as any)[SPINNER_VERB_CONSUMER];
 	});
 }

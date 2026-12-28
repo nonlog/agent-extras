@@ -31,5 +31,10 @@
     "@earendil-works/pi-coding-agent": {
       "optional": true
     }
+  },
+  "omp": {
+    "extensions": [
+      "./adapters/pi-windows-notify.ts"
+    ]
   }
 }

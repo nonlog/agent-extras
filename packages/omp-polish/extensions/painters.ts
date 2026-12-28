@@ -1,0 +1,918 @@
+import { relative } from "node:path";
+import {
+	buildDiffFromBeforeAfter,
+	buildWriteDiff,
+	DIFF_PREVIEW_LINES,
+	type DiffLineEntry,
+	type ExtractedDiff,
+	lineCountLabel,
+	parseDiffEntriesFromText,
+	preloadOmpSyntaxHighlighter,
+	renderClaudeDiffRows,
+} from "./diff.js";
+import { getActiveThinkingMode } from "./thinking.js";
+
+export const CLAUDE_SPINNER_FRAMES = ["·", "✢", "✱", "✶", "✻", "✽", "✻", "✶", "✱", "✢"] as const;
+export const CLAUDE_SPINNER_MS = 120;
+export const REPLY_MARKER = "●";
+export const PROMPT_MARKER = "❯";
+export const RESULT_BRANCH = "⎿";
+export const TOPIC_BAR = "▎";
+export const WORKING_STATE_KEY = Symbol.for("omp-polish.working.state");
+export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
+export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
+export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
+export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v3");
+
+// Claude Code's 17x5 pixel mascot sampled into 2x2 quadrant blocks (matching pi-polish/header.ts)
+export const CLAUDE_CRAB = [" █▜███▜▌ ", "▀██████▛▘", " ▘▘   ▘▘ "] as const;
+const CORAL_SGR = "\x1b[38;2;215;119;87m";
+const DIM_SGR = "\x1b[2m";
+const BOLD_ON = "\x1b[1m";
+const BOLD_OFF = "\x1b[22m";
+const FG_RESET = "\x1b[39m";
+const BG_RESET_RE = /\x1b\[(?:0|49)m/g;
+const ZONE_START = "\x1b]133;A\x07\x1b]133;B\x07";
+const ZONE_CLOSE = "\x1b]133;C\x07\x1b]133;D;0\x07";
+
+export interface WorkingStateSnapshot {
+	active: boolean;
+	startedAt: number;
+	getLabel: () => string;
+	getTokens: () => number;
+}
+
+export interface RecordedFileMutation {
+	toolName: "edit" | "write";
+	path: string;
+	shortPath: string;
+	diff?: ExtractedDiff;
+	isError?: boolean;
+	errorLine?: string;
+	isPartial?: boolean;
+}
+
+export function formatTokensCompact(n: number): string {
+	return n < 1000 ? `${n}` : `${(n / 1000).toFixed(1)}k`;
+}
+
+export function isClaudePaintersInstalled(): boolean {
+	return Boolean((globalThis as any)[PAINTERS_INSTALLED_KEY]);
+}
+
+function shortPathFrom(rawPath: unknown, cwd = process.cwd()): string {
+	const p = String(rawPath ?? "?");
+	if (!cwd) return p;
+	const rel = relative(cwd, p);
+	return rel && !rel.startsWith("..") && !rel.startsWith("/") && !/^[A-Za-z]:/.test(rel) ? rel : p;
+}
+
+function fillBgRow(
+	theme: any,
+	bgKey: string,
+	row: string,
+	width: number,
+	padToFn: (s: string, w: number) => string,
+	visWidthFn: (s: string) => number,
+): string {
+	const sample = theme.bg(bgKey, "");
+	const open = sample.endsWith("\x1b[49m") ? sample.slice(0, -5) : sample;
+	if (!open) return visWidthFn(row) < width ? padToFn(row, width) : row;
+	const padded = visWidthFn(row) < width ? padToFn(row, width) : row;
+	return `${open}${padded.replace(BG_RESET_RE, `$&\${open}`.replace("\\$", "$"))}\x1b[49m`;
+}
+
+function extractHunksFromDiffChild(node: any): ExtractedDiff | undefined {
+	for (const child of node?.children?.() ?? []) {
+		if (child?.kind === "diff") {
+			const dProps = child.props?.() ?? {};
+			if (Array.isArray(dProps.hunks) && dProps.hunks.length > 0) {
+				const entries: DiffLineEntry[] = [];
+				let added = 0;
+				let removed = 0;
+				for (const hunk of dProps.hunks) {
+					for (const ln of hunk?.lines ?? []) {
+						const kind = ln?.kind ?? ln?.type;
+						const sign: "+" | "-" | " " =
+							kind === "add" || kind === "added" || kind === "+"
+								? "+"
+								: kind === "remove" || kind === "removed" || kind === "del" || kind === "-"
+									? "-"
+									: " ";
+						if (sign === "+") added++;
+						else if (sign === "-") removed++;
+						const num = String(
+							sign === "-"
+								? (ln?.oldLine ?? ln?.old ?? ln?.line ?? "")
+								: (ln?.newLine ?? ln?.new ?? ln?.line ?? ""),
+						);
+						entries.push({ sign, num, body: String(ln?.text ?? ln?.content ?? "") });
+					}
+				}
+				if (entries.length > 0) {
+					const maxNum = entries.reduce((m, e) => Math.max(m, e.num.length), 1);
+					for (const e of entries) e.num = e.num.padStart(maxNum);
+					return { added, removed, lines: entries };
+				}
+			}
+			if (typeof dProps.text === "string" && dProps.text.trim()) {
+				const parsed = parseDiffEntriesFromText(dProps.text);
+				if (parsed) return parsed;
+			}
+		}
+		const nested = extractHunksFromDiffChild(child);
+		if (nested) return nested;
+	}
+	return undefined;
+}
+
+export function extractMutationPathFromArgs(args: any, resultDetails?: any): string {
+	const detailPath =
+		(typeof resultDetails?.path === "string" && resultDetails.path.trim()) ||
+		(Array.isArray(resultDetails?.editedPaths) && typeof resultDetails.editedPaths[0] === "string" && resultDetails.editedPaths[0].trim());
+	if (detailPath) return detailPath;
+	const direct = args?.path ?? args?.file_path ?? args?.filePath;
+	if (typeof direct === "string" && direct.trim() && direct.trim() !== "?") return direct.trim();
+	if (typeof args?.input === "string") {
+		const m = /^@@:(?:open|create|file|delete|move)\s+([^\r\n]+)/m.exec(args.input);
+		if (m?.[1]?.trim()) return m[1].trim();
+	}
+	if (Array.isArray(args?.edits)) {
+		for (const item of args.edits) {
+			const ep = item?.path ?? item?.file_path ?? item?.filePath;
+			if (typeof ep === "string" && ep.trim()) return ep.trim();
+		}
+	}
+	return "";
+}
+
+function parseOmpPatchInputDsl(input: string): ExtractedDiff | undefined {
+	const lines = input.replace(/\r\n/g, "\n").split("\n");
+	const allLines: DiffLineEntry[] = [];
+	let added = 0;
+	let removed = 0;
+	let mode: "none" | "find" | "rep" = "none";
+	let findBuf: string[] = [];
+	let repBuf: string[] = [];
+	const flushPair = () => {
+		if (findBuf.length === 0 && repBuf.length === 0) return;
+		const part = buildDiffFromBeforeAfter(findBuf.join("\n"), repBuf.join("\n"));
+		added += part.added;
+		removed += part.removed;
+		allLines.push(...part.lines);
+		findBuf = [];
+		repBuf = [];
+	};
+	for (const ln of lines) {
+		if (ln.startsWith("@@:find")) {
+			flushPair();
+			mode = "find";
+		} else if (ln.startsWith("@@:rep")) {
+			mode = "rep";
+		} else if (ln.startsWith("@@:")) {
+			flushPair();
+			mode = "none";
+		} else if (mode === "find") {
+			findBuf.push(ln);
+		} else if (mode === "rep") {
+			repBuf.push(ln);
+		}
+	}
+	flushPair();
+	return allLines.length > 0 ? { added, removed, lines: allLines } : undefined;
+}
+
+export function extractMutationDiffFromArgs(toolName: string, args: any, resultDetails?: any): ExtractedDiff | undefined {
+	if (typeof resultDetails?.diff === "string" && resultDetails.diff.trim()) {
+		const parsed = parseDiffEntriesFromText(resultDetails.diff);
+		if (parsed) return parsed;
+	}
+	if (typeof resultDetails?.oldText === "string" || typeof resultDetails?.newText === "string") {
+		return buildDiffFromBeforeAfter(String(resultDetails?.oldText ?? ""), String(resultDetails?.newText ?? ""));
+	}
+	if (!args || typeof args !== "object") return undefined;
+	if (typeof args.input === "string" && args.input.includes("@@:")) {
+		const dsl = parseOmpPatchInputDsl(args.input);
+		if (dsl) return dsl;
+	}
+	if (toolName === "write") {
+		if (typeof args.content === "string") return buildWriteDiff(args.content);
+		return undefined;
+	}
+	if (typeof args.diff === "string" && args.diff.trim()) {
+		const parsed = parseDiffEntriesFromText(args.diff);
+		if (parsed) return parsed;
+	}
+	const oldStr = args.old_text ?? args.oldText;
+	const newStr = args.new_text ?? args.newText;
+	if (typeof oldStr === "string" || typeof newStr === "string") {
+		return buildDiffFromBeforeAfter(String(oldStr ?? ""), String(newStr ?? ""));
+	}
+	if (Array.isArray(args.edits) && args.edits.length > 0) {
+		const allLines: DiffLineEntry[] = [];
+		let added = 0;
+		let removed = 0;
+		for (const item of args.edits) {
+			if (!item || typeof item !== "object") continue;
+			const b = item.old_text ?? item.oldText ?? item.lines ?? "";
+			const a = item.new_text ?? item.newText ?? item.content ?? "";
+			if (typeof b === "string" || typeof a === "string") {
+				const part = buildDiffFromBeforeAfter(
+					Array.isArray(b) ? b.join("\n") : String(b ?? ""),
+					Array.isArray(a) ? a.join("\n") : String(a ?? ""),
+				);
+				added += part.added;
+				removed += part.removed;
+				allLines.push(...part.lines);
+			}
+		}
+		if (allLines.length > 0) return { added, removed, lines: allLines };
+	}
+	return undefined;
+}
+
+export function buildClaudeWelcomeRows(
+	version: string,
+	width: number,
+	theme: { fg: (c: string, t: string) => string },
+	truncateFn: (s: string, w: number) => string,
+	cwd = process.cwd(),
+): string[] {
+	if (width < 12) return [];
+	const crab = CLAUDE_CRAB.map((row) => `${CORAL_SGR}${row}${FG_RESET}`);
+	const sep = theme.fg("muted", " · ");
+	const hints = [
+		`${theme.fg("text", "esc")} ${theme.fg("dim", "interrupt")}`,
+		`${theme.fg("text", "ctrl+l/ctrl+d")} ${theme.fg("dim", "clear/exit")}`,
+		`${theme.fg("text", "/")} ${theme.fg("dim", "commands")}`,
+		`${theme.fg("text", "!")} ${theme.fg("dim", "bash")}`,
+	].join(sep);
+	const ver = version ? ` ${theme.fg("dim", `v${version}`)}` : "";
+	const rows = [
+		`${crab[0]} ${theme.fg("text", `${BOLD_ON}Oh My Pi${BOLD_OFF}`)}${ver}`,
+		`${crab[1]} ${hints}`,
+		`${crab[2]} ${theme.fg("dim", cwd)}`,
+	];
+	return rows.map((line) => truncateFn(line, width));
+}
+
+export function buildClaudeWorkingRow(
+	spinnerGlyph: string,
+	labelText: string,
+	elapsedSecs: number | undefined,
+	outTokens: number,
+	width: number,
+	theme: { fg: (c: string, t: string) => string },
+	truncateFn: (s: string, w: number) => string,
+): string {
+	const styledSpinner = theme.fg("accent", spinnerGlyph);
+	const styledLabel = theme.fg("accent", labelText);
+	const statParts: string[] = [];
+	if (elapsedSecs !== undefined) statParts.push(`${Math.max(0, elapsedSecs)}s`);
+	if (outTokens > 0) statParts.push(`↓ ${formatTokensCompact(outTokens)} tokens`);
+	const stats = statParts.length > 0 ? ` ${theme.fg("dim", `(${statParts.join(" · ")})`)}` : "";
+	return truncateFn(`${styledSpinner} ${styledLabel}${stats}`, width);
+}
+
+export function indentAssistantProseRows(
+	rows: readonly string[],
+	markFirstRow: boolean,
+	theme: { fg: (c: string, t: string) => string },
+	stripEscapesFn: (s: string) => string,
+): { rows: string[]; marked: boolean } {
+	let marked = false;
+	const out = rows.map((line) => {
+		if (markFirstRow && !marked && stripEscapesFn(line).trim().length > 0) {
+			marked = true;
+			return `${theme.fg("text", REPLY_MARKER)} ${line}`;
+		}
+		return `  ${line}`;
+	});
+	return { rows: out, marked };
+}
+
+const PRESENTED_ROLES = [
+	"omp.presented",
+	"omp.notice.ttsr",
+	"omp.notice.todo",
+	"omp.advisor",
+	"omp.skill",
+	"omp.diagnostics.late",
+	"omp.notice.async",
+] as const;
+
+export async function installClaudePainters(): Promise<boolean> {
+	if (process.env.OMP_POLISH_PAINTERS === "0") return false;
+	if ((globalThis as any)[PAINTERS_INSTALLED_KEY]) return true;
+
+	try {
+		void preloadOmpSyntaxHighlighter();
+		const [paintMod, widthMod, ansiMod, mdMod] = await Promise.all([
+			import("@oh-my-pi/pi-tui/term/paint"),
+			import("@oh-my-pi/pi-tui/text/width"),
+			import("@oh-my-pi/pi-tui/text/ansi"),
+			import("@oh-my-pi/pi-tui/text/markdown/index"),
+		]);
+
+		const { definePainter, defineRolePainter, painterFor, releasePaintCache, roleOf, EMPTY_BLOCK } = paintMod as any;
+		const { padTo, truncate, visibleWidth, wrap, replaceTabs } = widthMod as any;
+		const { stripEscapes } = ansiMod as any;
+		const { renderMarkdownFrame, takeExtensionLinks } = mdMod as any;
+
+		if (typeof defineRolePainter !== "function" || typeof painterFor !== "function") return false;
+		const safePainterFor = (probe: any) => {
+			try {
+				return painterFor(probe);
+			} catch {
+				return undefined;
+			}
+		};
+
+		const styledSpans = (theme: any, spans: any): string => {
+			if (!spans) return "";
+			if (typeof spans === "string") return spans;
+			if (!Array.isArray(spans)) return "";
+			return spans
+				.map((sp: any) => {
+					if (typeof sp === "string") return sp;
+					const t = String(sp?.t ?? "");
+					return sp?.s ? theme.style(sp.s, t) : t;
+				})
+				.join("");
+		};
+
+		const paintChildRows = (node: any, cx: any): string[] => {
+			const body = node?.children?.()?.[0];
+			const spans = body?.kind === "text" ? (body.props?.()?.spans ?? []) : [];
+			if (!Array.isArray(spans) || spans.length === 0) return [];
+			const out: string[] = [];
+			let cur: any[] = [];
+			const flush = () => {
+				out.push(truncate(`  ${styledSpans(cx.theme, cur)}`, cx.width));
+				cur = [];
+			};
+			for (const sp of spans) {
+				if (sp?.t === "\n") flush();
+				else cur.push(sp);
+			}
+			flush();
+			return out;
+		};
+
+		// 1. Welcome Card -> Claude Code 3-line Coral Clawd Crab
+		if (process.env.OMP_POLISH_LOGO !== "omp") {
+			defineRolePainter("card", "omp.welcome", (node: any, cx: any) => {
+				if (process.env.OMP_POLISH_LOGO === "off" || cx.width <= 0) return EMPTY_BLOCK;
+				const look = node?.props?.()?.term ?? {};
+				const rows = buildClaudeWelcomeRows(String(look.version ?? ""), cx.width, cx.theme, truncate, process.cwd());
+				return rows.length > 0 ? { rows } : EMPTY_BLOCK;
+			});
+		}
+
+		// 2. User Prompt Bubble -> Single-band #373737 (#f0f0f0 light) with dim ❯ at column 0
+		const origUser = safePainterFor({ kind: "card", props: () => ({ role: "omp.user" }) } as any);
+		defineRolePainter("card", "omp.user", (node: any, cx: any) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const prompt = node?.children?.()?.find((c: any) => c.kind === "md");
+			if (!prompt) return typeof origUser === "function" ? origUser(node, cx) : EMPTY_BLOCK;
+			const pProps = prompt.props?.() ?? {};
+			const pTerm = pProps.term ?? {};
+			const uTerm = node?.props?.()?.term ?? {};
+			const rawText = String(pProps.text ?? "");
+			if (!rawText.trim()) return EMPTY_BLOCK;
+
+			const theme = cx.theme;
+			const innerWidth = Math.max(1, cx.width - 3);
+			const textColorTheme = theme.has("userMessageText")
+				? theme
+				: Object.create(theme, {
+						fg: {
+							value: (c: string, t: string) => (c === "userMessageText" ? theme.fgResolved(c, t) : theme.fg(c, t)),
+						},
+						style: {
+							value: (toks: string, t: string) =>
+								toks?.includes("userMessageText") ? theme.fgResolved("userMessageText", t) : theme.style(toks, t),
+						},
+				  });
+
+			const mdRows: readonly string[] = renderMarkdownFrame(rawText, innerWidth, {
+				theme: textColorTheme,
+				paddingX: 0,
+				paddingY: 0,
+				textStyle: pTerm.synthetic ? "dim" : "userMessageText",
+				hyperlinks: cx.hyperlinks,
+			}).rows;
+			if (mdRows.length === 0) return EMPTY_BLOCK;
+
+			const leadMarker = uTerm.steered
+				? `${theme.fg("accent", "*")} `
+				: `${DIM_SGR}${ theme.fgResolved("userMessageText", PROMPT_MARKER) }${BOLD_OFF} `;
+			const rows: string[] = mdRows.map((line, idx) => {
+				const prefix = idx === 0 ? leadMarker : "  ";
+				let composed = `${prefix}${line}`;
+				if (idx === 0 && uTerm.reaction) {
+					const gap = Math.max(1, cx.width - 1 - visibleWidth(composed) - visibleWidth(uTerm.reaction));
+					composed = `${composed}${" ".repeat(gap)}${uTerm.reaction}`;
+				}
+				return fillBgRow(theme, "userMessageBg", composed, cx.width, padTo, visibleWidth);
+			});
+
+			if (cx.height === 1) return { rows: [rows[0]!] };
+
+			const strip = cx.images && node?.children?.()?.find((c: any) => roleOf(c) === "omp.user.images");
+			for (const image of strip ? strip.children() : []) {
+				rows.push("", ...cx.paint(image, cx.width).rows);
+			}
+
+			return uTerm.zones
+				? {
+						rows,
+						historyMark: {
+							key: uTerm.zoneKey ?? node,
+							row: 0,
+							before: ZONE_START,
+							after: ZONE_CLOSE,
+						},
+				  }
+				: { rows };
+		});
+
+		// 3. Assistant Reply & Live-Scrolling Wrapped Thinking Preview
+		const origAssistant = safePainterFor({ kind: "col", props: () => ({ role: "omp.assistant" }) } as any);
+		const paintClaudeAssistant = (node: any, cx: any) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const theme = cx.theme;
+			const rows: string[] = [];
+			const hits: any[] = [];
+			let stable = 0;
+			let rendered = false;
+			let markedReplyDot = false;
+			let afterFigure = false;
+			let deferredAt = Number.POSITIVE_INFINITY;
+			const innerWidth = Math.max(1, cx.width - 2);
+			const thinkingMode = getActiveThinkingMode();
+
+			const pushStreamed = (frameRows: readonly string[], frameStable: number, streaming: boolean) => {
+				if (streaming) stable = rows.length + frameStable;
+				rows.push(...frameRows);
+			};
+
+			for (const child of node?.children?.() ?? []) {
+				const cProps = child?.props?.() ?? {};
+				const role = String(cProps.role ?? "");
+				const cTerm = cProps.term ?? {};
+
+				if (child.kind === "section" && role.startsWith("omp.thinking")) {
+					const body = child.children?.()?.find((c: any) => c.kind === "md");
+					if (!body) continue;
+					const collapsed = cProps.collapsed !== false;
+					if (collapsed && thinkingMode === "off") continue;
+
+					const bProps = body.props?.() ?? {};
+					const bTerm = bProps.term ?? {};
+					const rawThought = String(bTerm.source ?? bProps.text ?? "").trim();
+					if (!rawThought) continue;
+
+					const frame = renderMarkdownFrame(rawThought, innerWidth, {
+						theme,
+						paddingX: 0,
+						textStyle: "thinkingText em",
+						stream: bProps.stream === true,
+						hyperlinks: false,
+					});
+					let thoughtRows: string[] = frame.rows;
+					if (collapsed) {
+						const nonBlank = thoughtRows.filter((r: string) => stripEscapes(r).trim().length > 0);
+						const limit = thinkingMode === "single" ? 1 : 3;
+						thoughtRows = nonBlank.slice(-limit);
+					}
+					if (thoughtRows.length > 0) {
+						const indented = thoughtRows.map((r: string) => `  ${r}`);
+						pushStreamed(indented, collapsed ? 0 : frame.stable, bProps.stream === true);
+						rendered = true;
+						if (cTerm.spaceAfter) rows.push("");
+					}
+				} else if (child.kind === "md") {
+					let rawProse = String(cTerm.source ?? cProps.text ?? "");
+					rawProse = rawProse.replace(/^●(?: |\n\n)/, "");
+					if (!rawProse.trim()) continue;
+
+					if (afterFigure) rows.push("");
+					afterFigure = false;
+					if (cTerm.deferFigures) deferredAt = Math.min(deferredAt, rows.length);
+
+					const frame = renderMarkdownFrame(rawProse, innerWidth, {
+						theme,
+						paddingX: 0,
+						codeIndent: 0,
+						textStyle: theme.has("assistantMessageText") ? "assistantMessageText" : undefined,
+						stream: cProps.stream === true,
+						hyperlinks: cx.hyperlinks,
+					});
+					if (frame.rows.length === 0) continue;
+
+					const cleanedRows: string[] = frame.rows.map((line: string, rowIdx: number) => {
+						const taken = typeof takeExtensionLinks === "function" ? takeExtensionLinks(line) : { row: line, links: [] };
+						for (const link of taken.links ?? []) {
+							hits.push({
+								row: rows.length + rowIdx,
+								col: link.start + 2,
+								width: link.end - link.start,
+								height: 1,
+								node: child,
+								item: link.href,
+							});
+						}
+						return taken.row;
+					});
+
+					const { rows: indented, marked } = indentAssistantProseRows(
+						cleanedRows,
+						!markedReplyDot,
+						theme,
+						stripEscapes,
+					);
+					if (marked) markedReplyDot = true;
+					pushStreamed(indented, frame.stable, cProps.stream === true);
+					rendered = true;
+				} else if (role === "omp.turn.usage" && process.env.OMP_POLISH_TURN_USAGE !== "1") {
+					// Suppress noisy per-turn clock/usage footer just like Claude Code
+					continue;
+				} else if (role === "omp.figure.chart.pending") {
+					deferredAt = Math.min(deferredAt, rows.length);
+					afterFigure = rendered;
+				} else if (
+					role === "omp.embed" ||
+					role === "omp.figure.svg" ||
+					role === "omp.figure.code" ||
+					role === "omp.figure.chart"
+				) {
+					const fig = cx.paint(child, innerWidth);
+					if (fig.rows.length > 0) {
+						if (rendered) rows.push("");
+						rows.push(...fig.rows.map((r: string) => `  ${r}`));
+						rendered = true;
+						afterFigure = true;
+					}
+				} else if (role === "omp.error" && !cTerm.hidden) {
+					const msg = String(cTerm.preview ?? "Unknown error");
+					if (rows.length > 0) rows.push("");
+					const errLines = wrap(theme.fg("error", `Error: ${replaceTabs(msg).trim()}`), innerWidth);
+					rows.push(...errLines.map((r: string) => `  ${r}`));
+					rendered = true;
+				} else if (role === "omp.assistant.abort") {
+					const text = (cProps.spans ?? []).map((s: any) => s?.t ?? "").join("");
+					if (text) {
+						if (rows.length > 0) rows.push("");
+						rows.push(...wrap(theme.fg("error", text), innerWidth).map((r: string) => `  ${r}`));
+					}
+				} else if (role === "omp.assistant.recovered") {
+					const note = String(cTerm.note ?? "");
+					if (note) {
+						if (rows.length > 0) rows.push("");
+						rows.push(...wrap(theme.fg("dim", note), innerWidth).map((r: string) => `  ${r}`));
+					}
+				} else if (typeof origAssistant === "function") {
+					// Fallback for rare sub-blocks (e.g. inline images, request lines, markers)
+					const painted = cx.paint(child, innerWidth);
+					if (painted.rows.length > 0) {
+						rows.push(...painted.rows.map((r: string) => `  ${r}`));
+						rendered = true;
+					}
+				}
+			}
+
+			stable = Math.min(stable, deferredAt);
+			return { rows, ...(stable > 0 ? { stable } : {}), ...(hits.length > 0 ? { hits } : {}) };
+		};
+
+		defineRolePainter("col", "omp.assistant", paintClaudeAssistant);
+		defineRolePainter("col", "omp.assistant.rewound", paintClaudeAssistant);
+
+		// 4. Working Status Row -> Coral Starburst ✻ Verb… (Xs · ↓ Nk tokens) at column 0
+		const origWorking = safePainterFor({ kind: "row", props: () => ({ role: "omp.working" }) } as any);
+		defineRolePainter("row", "omp.working", (node: any, cx: any) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const term = node?.props?.()?.term;
+			if (!term) return typeof origWorking === "function" ? origWorking(node, cx) : EMPTY_BLOCK;
+			const now = cx.now(false);
+			const frameIdx = cx.reduceMotion ? 4 : Math.floor(now / CLAUDE_SPINNER_MS) % CLAUDE_SPINNER_FRAMES.length;
+			const glyph = CLAUDE_SPINNER_FRAMES[frameIdx] ?? "✻";
+			const state = (globalThis as any)[WORKING_STATE_KEY] as WorkingStateSnapshot | undefined;
+
+			if (term.look === "working" && state?.active) {
+				const secs = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000));
+				const line = buildClaudeWorkingRow(
+					glyph,
+					state.getLabel(),
+					secs,
+					state.getTokens(),
+					cx.width,
+					cx.theme,
+					truncate,
+				);
+				return { rows: ["", line] };
+			}
+
+			const msgText =
+				typeof term.message === "function" ? String(term.message(now, (k: string) => k) ?? "") : "Working…";
+			const line = buildClaudeWorkingRow(glyph, msgText, undefined, 0, cx.width, cx.theme, truncate);
+			return { rows: ["", line] };
+		});
+
+		// 5a. Left-Aligned Editor & Input Placeholder (moves right-aligned "⇧⇥ to change thinking effort" right beside "❯ |")
+		if (typeof definePainter === "function" && process.env.OMP_POLISH_LEFT_PLACEHOLDER !== "0") {
+			for (const kind of ["editor", "input"] as const) {
+				const origField = safePainterFor({ kind, props: () => ({}) } as any);
+				if (typeof origField === "function") {
+					definePainter(kind, (node: any, cx: any) => {
+						const rawProps = node?.props?.() ?? {};
+						const rawTerm = rawProps.term ?? {};
+						const text = String(rawProps.text ?? "");
+						const ph = text === "" ? (rawTerm.placeholder !== undefined ? rawTerm.placeholder : rawProps.placeholder) : undefined;
+						const hasPh = ph !== undefined && ph !== null && ph !== "" && !(Array.isArray(ph) && ph.length === 0);
+						if (!hasPh || rawProps.ghost) {
+							return origField(node, cx);
+						}
+						const proxyNode = Object.create(node, {
+							props: {
+								value: () => ({ ...rawProps, placeholder: undefined, term: { ...rawTerm, placeholder: "" } }),
+							},
+						});
+						const base = origField(proxyNode, cx);
+						if (!base?.rows || base.rows.length === 0) return base;
+						const firstRow = base.rows[0] ?? "";
+						const used = visibleWidth(firstRow);
+						const avail = Math.max(0, cx.width - used);
+						if (avail <= 2) return base;
+						const styledPh = typeof ph === "string" ? cx.theme.style("dim", ph) : styledSpans(cx.theme, ph);
+						if (!styledPh) return base;
+						const nextRows = [...base.rows];
+						nextRows[0] = `${firstRow}${truncate(styledPh, avail)}`;
+						return { ...base, rows: nextRows };
+					});
+				}
+			}
+		}
+
+		// 5b. Composer Border Color Normalization -> #888888 normal rules, #fd5db1 pink in ! bash mode + wake footer on Shift+Tab
+		const origComposer = safePainterFor({ kind: "col", props: () => ({ role: "omp.editor" }) } as any);
+		if (typeof origComposer === "function") {
+			const paintClaudeComposer = (node: any, cx: any) => {
+				try { (globalThis as any)[FOOTER_WAKE_KEY]?.(); } catch {}
+				const rawProps = node?.props?.() ?? {};
+				const term = rawProps.term ?? {};
+				const modeBorder =
+					term.border === "bashMode"
+						? "bashMode"
+						: term.border === "pythonMode"
+							? "pythonMode"
+							: "border";
+				if (term.border === modeBorder) return origComposer(node, cx);
+				const proxyNode = Object.create(node, {
+					props: {
+						value: () => ({ ...rawProps, term: { ...term, border: modeBorder } }),
+					},
+				});
+				return origComposer(proxyNode, cx);
+			};
+			defineRolePainter("col", "omp.editor", paintClaudeComposer);
+			defineRolePainter("col", "omp.editor", paintClaudeComposer, { prefix: true });
+		}
+
+		// 6. Tool Blocks & Presented Rows -> Claude Code Status ● + ⎿ + Inline Shiki/Word Diffs + ▎ update_topic
+		const statusDot = (theme: any, status?: string, running?: boolean): string => {
+			if (status === "error") return theme.fg("error", REPLY_MARKER);
+			if (status === "cancelled") return theme.fg("muted", REPLY_MARKER);
+			if (running || status === "running" || status === "pending") return theme.fg("accent", REPLY_MARKER);
+			return theme.fg("success", REPLY_MARKER);
+		};
+
+		const renderTopicBars = (topics: ReadonlyArray<{ title: string; summary: string }>, theme: any, width: number): string[] => {
+			const bar = theme.fg("accent", TOPIC_BAR);
+			const inner = Math.max(1, width - 2);
+			const out: string[] = [];
+			topics.forEach((item, idx) => {
+				if (idx > 0) out.push("");
+				const body = item.title && item.summary ? `${BOLD_ON}${item.title}${BOLD_OFF}: ${item.summary}` : (item.summary || item.title);
+				const wrapped = wrap(theme.fg("text", body), inner);
+				wrapped.forEach((ln: string, lineIdx: number) => {
+					out.push(lineIdx === 0 ? `${bar} ${ln}` : `  ${ln}`);
+				});
+			});
+			return out;
+		};
+
+		const origToolBlock = safePainterFor({ kind: "tool", props: () => ({ role: "omp.tool.bash" }) } as any);
+		defineRolePainter(
+			"tool",
+			"omp.tool",
+			(node: any, cx: any) => {
+				if (cx.width <= 0) return EMPTY_BLOCK;
+				const props = node?.props?.() ?? {};
+				if (props.hidden) return EMPTY_BLOCK;
+				const theme = cx.theme;
+				const term = props.term ?? {};
+				const expanded = props.collapsed === undefined ? term.expanded === true : !props.collapsed;
+				const running = term.running === true || props.status === "running" || props.status === "pending";
+				const callId = String(node?.key?.() ?? "");
+
+				// A. update_topic -> frameless Claude accent left rail `▎ <summary>` (never ● dot!)
+				if (props.name === "update_topic") {
+					const topicStore = (globalThis as any)[TOPIC_ENTRIES_KEY] as Map<string, { title: string; summary: string }> | undefined;
+					let recordedTopic = callId ? topicStore?.get(callId) : undefined;
+					if (!recordedTopic && topicStore && callId) {
+						for (const [id, rec] of topicStore) {
+							if (callId.endsWith(id) || id.endsWith(callId)) { recordedTopic = rec; break; }
+						}
+					}
+					const args = (term.args ?? {}) as any;
+					const title = recordedTopic?.title ?? (typeof args?.title === "string" ? args.title.trim() : "");
+					let summary = recordedTopic?.summary ?? (typeof args?.summary === "string" ? args.summary.trim() : "");
+					if (!title && !summary) {
+						const fallbackText = stripEscapes(
+							styledSpans(theme, props.target) ||
+							String(term.activity?.label ?? "") ||
+							styledSpans(theme, props.title)
+						).trim();
+						summary = fallbackText;
+					}
+					if (title || summary) {
+						return { rows: renderTopicBars([{ title, summary }], theme, cx.width) };
+					}
+					return EMPTY_BLOCK;
+				}
+
+				// B. Edit / Write -> Claude Code `● Update <path>` / `● Write <path>` + `⎿ stats` + Shiki word-diff bands
+				if (props.name === "edit" || props.name === "write") {
+					const store = (globalThis as any)[FILE_DIFF_STORE_KEY] as Map<string, RecordedFileMutation> | undefined;
+					const args = (term.args ?? {}) as any;
+					const argPath = extractMutationPathFromArgs(args, term.result?.details);
+					let recorded = callId ? store?.get(callId) : undefined;
+					if (!recorded && store && callId) {
+						for (const [id, rec] of store) {
+							if (callId.endsWith(id) || id.endsWith(callId)) {
+								recorded = rec;
+								break;
+							}
+						}
+					}
+					if (!recorded && store && argPath) {
+						const shortArg = shortPathFrom(argPath);
+						for (const rec of [...store.values()].reverse()) {
+							if (rec.toolName === props.name && (rec.shortPath === shortArg || rec.path === argPath)) {
+								recorded = rec;
+								break;
+							}
+						}
+					}
+					const rawPath = (recorded?.path && recorded.path !== "?" ? recorded.path : "") || argPath;
+					const displayPath = (recorded?.shortPath && recorded.shortPath !== "?" ? recorded.shortPath : "") || (rawPath ? shortPathFrom(rawPath) : "");
+					const verb = props.name === "write" ? "Write" : "Update";
+					const dot = statusDot(theme, recorded?.isError ? "error" : props.status, running);
+					const head = truncate(
+						`${dot} ${theme.fg("toolTitle", `${BOLD_ON}${verb}${BOLD_OFF} ${displayPath}`)}`,
+						cx.width,
+					);
+
+					if (props.status === "error" || recorded?.isError) {
+						const errMsg = recorded?.errorLine ?? "Tool failed";
+						return { rows: [head, truncate(theme.fg("error", `  ${RESULT_BRANCH} ${errMsg}`), cx.width)] };
+					}
+
+					const diff =
+						extractHunksFromDiffChild(node) ??
+						recorded?.diff ??
+						extractMutationDiffFromArgs(props.name, args);
+
+					if (!diff || diff.lines.length === 0) {
+						const sub = running
+							? props.name === "write"
+								? `  ${RESULT_BRANCH} Writing…`
+								: `  ${RESULT_BRANCH} Editing…`
+							: props.name === "write"
+								? `  ${RESULT_BRANCH} Wrote file`
+								: `  ${RESULT_BRANCH} Updated file`;
+						return { rows: [head, truncate(theme.fg("dim", sub), cx.width)] };
+					}
+
+					const stats =
+						props.name === "write"
+							? `Wrote ${lineCountLabel(diff.added)}`
+							: `Added ${lineCountLabel(diff.added)}, removed ${lineCountLabel(diff.removed)}`;
+					const diffRows = renderClaudeDiffRows(
+						diff.lines,
+						cx.width,
+						theme,
+						rawPath,
+						expanded ? undefined : DIFF_PREVIEW_LINES,
+					);
+					return {
+						rows: [head, truncate(theme.fg("dim", `  ${RESULT_BRANCH} ${stats}`), cx.width), ...diffRows],
+					};
+				}
+
+				// C. Read-Group (`omp.tool.group` / `term.look === "read-group"`) when collapsed
+				if (term.look === "read-group" && !expanded) {
+					if (term.presented) {
+						const p = term.presented;
+						const dot = statusDot(theme, p.status, p.status === "running" || p.status === "pending");
+						const label =
+							p.label !== undefined
+								? styledSpans(theme, p.label)
+								: `${theme.fg("toolTitle", "Read")}${p.path ? ` ${p.path}` : ""}`;
+						const childLines = Array.isArray(p.rows) && p.rows.length > 0
+							? p.rows
+									.filter((sp: any) => sp?.t !== "\n")
+									.map((sp: any) => truncate(`  ${styledSpans(theme, [sp])}`, cx.width))
+							: [];
+						return { rows: [truncate(`${dot} ${label}`, cx.width), ...childLines] };
+					}
+					const count = Number(term.count ?? 0);
+					const tree = Array.isArray(term.tree) ? term.tree : [];
+					const single = term.single;
+					const anyErr = single?.status === "error" || tree.some((r: any) => r?.status === "error");
+					const anyRun =
+						single?.status === "running" ||
+						single?.status === "pending" ||
+						tree.some((r: any) => r?.status === "running" || r?.status === "pending");
+					const dot = statusDot(theme, anyErr ? "error" : "success", anyRun);
+					if (count <= 1 && single?.path) {
+						const p = shortPathFrom(single.path);
+						const tail = anyRun ? "" : theme.fg("dim", "  (ctrl+o expand)");
+						return {
+							rows: [truncate(`${dot} ${theme.fg("toolTitle", `Read ${p}`)}${tail}`, cx.width)],
+						};
+					}
+					if (anyRun) {
+						const active = [...tree].reverse().find((r: any) => r?.status === "running" || r?.status === "pending") ?? tree.at(-1);
+						const head = truncate(`${dot} ${theme.fg("toolTitle", `Reading ${count} files…`)}`, cx.width);
+						const sub = active?.path
+							? [truncate(theme.fg("dim", `  ${RESULT_BRANCH} Read ${shortPathFrom(active.path)}`), cx.width)]
+							: [];
+						return { rows: [head, ...sub] };
+					}
+					const label = count > 1 ? `Read ${count} files` : "Read";
+					return {
+						rows: [truncate(`${dot} ${theme.fg("toolTitle", label)}${theme.fg("dim", "  (ctrl+o expand)")}`, cx.width)],
+					};
+				}
+
+				// D. All Extension-Presented Compact Tool Rows -> Status-Colored ● + ⎿
+				if (term.compact && !expanded) {
+					const dot = statusDot(theme, props.status, running);
+					const withLabel = term.compact === "label";
+					const shown = withLabel
+						? styledSpans(theme, props.target)
+						: theme.fg("toolTitle", String(term.activity?.label ?? styledSpans(theme, props.title)));
+					const topicMap = (globalThis as any)[CODEMODE_TOPICS_KEY] as
+						| Map<string, Array<{ title: string; summary: string }>>
+						| undefined;
+					const nestedTopics = props.name === "codemode" && callId ? (topicMap?.get(callId) ?? []) : [];
+					const prefixRows =
+						nestedTopics.length > 0 ? [...renderTopicBars(nestedTopics, theme, cx.width), ""] : [];
+					const rows = [...prefixRows, truncate(`${dot} ${shown}`, cx.width)];
+					if (withLabel) rows.push(...paintChildRows(node, cx));
+					return {
+						rows: cx.height === undefined ? rows : rows.slice(0, Math.max(0, cx.height)),
+					};
+				}
+
+				return typeof origToolBlock === "function" ? origToolBlock(node, cx) : EMPTY_BLOCK;
+			},
+			{ prefix: true },
+		);
+
+		// 7. Presented Event / User ! Bash / $ Python Rows -> Status ● instead of dim •
+		for (const role of PRESENTED_ROLES) {
+			const origPres = safePainterFor({ kind: "tool", props: () => ({ role }) } as any);
+			defineRolePainter("tool", role, (node: any, cx: any) => {
+				if (cx.width <= 0) return EMPTY_BLOCK;
+				const props = node?.props?.() ?? {};
+				const theme = cx.theme;
+				const summary = props.term?.summary
+					? styledSpans(theme, props.term.summary)
+					: styledSpans(theme, props.target);
+				if (!summary && typeof origPres === "function") return origPres(node, cx);
+				const isErr = props.status === "error" || (props.exit !== undefined && props.exit !== null && props.exit !== 0);
+
+				const dot =
+					isErr
+						? theme.fg("error", REPLY_MARKER)
+						: props.name === "bash"
+							? theme.fg("bashMode", REPLY_MARKER)
+							: theme.fg("success", REPLY_MARKER);
+				const rows = [truncate(`${dot} ${summary}`, cx.width)];
+				if (props.preview !== "none") rows.push(...paintChildRows(node, cx));
+				return { rows: cx.height === undefined ? rows : rows.slice(0, Math.max(0, cx.height)) };
+			});
+		}
+
+		try { if (typeof releasePaintCache === "function") releasePaintCache(); } catch {}
+		(globalThis as any)[PAINTERS_INSTALLED_KEY] = true;
+		return true;
+	} catch {
+		return false;
+	}
+}

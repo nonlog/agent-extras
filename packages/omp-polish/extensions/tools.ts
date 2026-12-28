@@ -1,8 +1,10 @@
 import { relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext, TranscriptBlock, TranscriptPresentation } from "@oh-my-pi/pi-coding-agent";
 import type { TspSpan } from "@oh-my-pi/pi-wire";
+import { extractMutationDiffFromArgs,
+	extractMutationPathFromArgs, CODEMODE_TOPICS_KEY,
+	TOPIC_ENTRIES_KEY, FILE_DIFF_STORE_KEY, type RecordedFileMutation } from "./painters.js";
 
-// Encourage models to use native file tools so edits render as rich diffs instead of opaque bash mutations.
 const FILE_TOOL_GUIDELINES_MARKER = "<!-- omp-polish:file-tool-guidelines -->";
 const FILE_TOOL_GUIDELINES_BLOCK = [
 	FILE_TOOL_GUIDELINES_MARKER,
@@ -29,40 +31,22 @@ const VERBS: Record<Kind, [done: string, running: string, one: string, many: str
 	list: ["Listed", "Listing", "directory", "directories"],
 };
 
-// Built-in tools with rich native UIs that should remain untouched ("full" / undefined).
-const FULL_NATIVE_TOOLS = new Set([
-	"edit",
-	"write",
-	"ast_edit",
-	"ast_grep",
-	"ask",
-	"questionnaire",
-	"task",
-	"todo",
-	"todo_write",
-	"plan",
-	"exit_plan_mode",
-	"submit_result",
-	"web_search",
-	"fetch",
-	"read_url",
-	"lsp",
-	"python",
-	"eval",
-	"notebook",
-	"browser",
-	"debug",
-	"wait",
-	"yield",
-	"goal",
-	"vibe",
-	"propose",
-	"resolve",
-	"github",
-	"gitlab",
-	"memory",
-	"irc",
-]);
+// Interactive user-prompting tools keep their native OMP form views untouched.
+const INTERACTIVE_NATIVE_TOOLS = new Set(["ask", "questionnaire", "exit_plan_mode"]);
+
+// Known multi-word MCP server slugs so OMP's `mcp__<server>_<tool>` wire format splits accurately.
+const KNOWN_MCP_SERVERS = [
+	"cua_computer_use",
+	"context_mode",
+	"claude_mem",
+	"agent_device",
+	"web_access",
+	"context7_mcp",
+	"deepwiki_mcp",
+	"vps_control",
+	"pc_control",
+	"telegram_notify",
+];
 
 interface Member {
 	id: string;
@@ -76,6 +60,7 @@ interface Member {
 
 interface Group {
 	members: Member[];
+	startedAt: number;
 }
 
 function shortPath(filePath: unknown, cwd: string): string {
@@ -104,6 +89,31 @@ function toolLabel(toolName: string, args: any, cwd: string): string {
 		default:
 			return `List ${args?.path ? shortPath(args.path, cwd) : "."}`;
 	}
+}
+
+/**
+ * Format MCP wire names as Claude Code `<server> - <tool>` for both Pi (`mcp__server__tool`)
+ * and OMP (`mcp__server_tool`).
+ */
+export function formatMcpOrGenericToolName(toolName: string): string {
+	if (toolName.startsWith("mcp__")) {
+		const rest = toolName.slice(5);
+		if (rest.includes("__")) {
+			const [server, ...toolParts] = rest.split("__");
+			if (server && toolParts.length > 0) return `${server.replace(/_/g, "-")} - ${toolParts.join("__")}`;
+		}
+		for (const srv of KNOWN_MCP_SERVERS) {
+			if (rest.startsWith(`${srv}_`)) {
+				return `${srv.replace(/_/g, "-")} - ${rest.slice(srv.length + 1)}`;
+			}
+		}
+		const idx = rest.indexOf("_");
+		if (idx > 0 && idx < rest.length - 1) {
+			return `${rest.slice(0, idx)} - ${rest.slice(idx + 1)}`;
+		}
+		return rest;
+	}
+	return toolName;
 }
 
 function groupSummary(group: Group, running: boolean): string {
@@ -142,61 +152,96 @@ function countTextLines(value: unknown): number {
 	return value.replace(/\r\n/g, "\n").trimEnd().split("\n").length;
 }
 
-function presentFileMutation(
-	block: Extract<TranscriptBlock, { type: "toolCall" }>,
-	cwd: string,
-): TranscriptPresentation {
-	const args = (block.args ?? {}) as Record<string, unknown>;
-	const target = shortPath(args.path ?? args.file_path, cwd);
-	const isWrite = block.toolName === "write";
-	const title = isWrite ? `Write(${target})` : `Update(${target})`;
-	const rows: TspSpan[][] = [];
-
-	if (block.isError) {
-		rows.push([{ t: `⎿ ${firstErrorLine(block.result)}`, s: "error" }]);
-	} else if (block.isPartial) {
-		rows.push([{ t: isWrite ? "⎿ Writing…" : "⎿ Editing…", s: "dim" }]);
-	} else if (isWrite) {
-		const lines = countTextLines(args.content);
-		const summary = lines > 0 ? `Wrote ${lineCountLabel(lines)}` : "Wrote file";
-		rows.push([{ t: `⎿ ${summary}  (ctrl+o expand)`, s: "dim" }]);
-	} else {
-		const oldLines = countTextLines(args.old_text ?? args.oldText);
-		const newLines = countTextLines(args.new_text ?? args.newText);
-		const delta =
-			oldLines > 0 || newLines > 0
-				? [
-						{ t: "⎿ Updated ", s: "dim" as const },
-						{ t: `+${newLines}`, s: "toolDiffAdded" as const },
-						{ t: " ", s: "dim" as const },
-						{ t: `-${oldLines}`, s: "toolDiffRemoved" as const },
-						{ t: "  (ctrl+o expand)", s: "dim" as const },
-					]
-				: [{ t: "⎿ Updated file  (ctrl+o expand)", s: "dim" as const }];
-		rows.push(delta);
-	}
-
-	return {
-		compact: {
-			label: [{ t: title, s: "toolTitle" }],
-			rows,
-		},
+function extractTopicsFromCode(code: string): Array<{ title: string; summary: string }> {
+	const found: Array<{ title: string; summary: string }> = [];
+	const callRe = /tools\.update_topic\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
+	const unescapeJs = (s: string) =>
+		s.replace(/\\(['"`\\nrt])/g, (_m, ch) => (ch === "n" ? "\n" : ch === "r" ? "\r" : ch === "t" ? "\t" : ch));
+	const readField = (obj: string, key: string): string => {
+		const m = obj.match(
+			new RegExp(`(?:^|[,{\\s])${key}\\s*:\\s*(?:'((?:\\\\.|[^'\\\\])*)'|"((?:\\\\.|[^"\\\\])*)"|\`((?:\\\\.|[^\`\\\\])*)\`)`),
+		);
+		const val = m?.[1] ?? m?.[2] ?? m?.[3] ?? "";
+		return unescapeJs(val).trim();
 	};
+	for (const m of code.matchAll(callRe)) {
+		const body = m[1] ?? "";
+		const title = readField(body, "title");
+		const summary = readField(body, "summary");
+		if ((title || summary) && !found.some((item) => item.title === title && item.summary === summary)) {
+			found.push({ title, summary });
+		}
+	}
+	return found;
 }
 
-function isGenericCompactTool(toolName: string): boolean {
-	if (toolName === "codemode") return true;
-	if (toolName.startsWith("mcp__")) return true;
-	return !KIND_OF[toolName] && !FULL_NATIVE_TOOLS.has(toolName);
+function stripUpdateTopicCalls(code: string): string {
+	return code
+		.replace(/tools\.update_topic\s*\(\s*\{[\s\S]*?\}\s*\)\s*,?\s*/g, "")
+		.replace(/,\s*([\]})])/g, "$1")
+		.trim();
 }
 
 export default function ompPolishTools(pi: ExtensionAPI) {
 	pi.setLabel("omp-polish: tools");
 
 	const groupOf = new Map<string, Group>();
+	const fileDiffs = new Map<string, RecordedFileMutation>();
+	const codemodeTopics = new Map<string, Array<{ title: string; summary: string }>>();
+	(globalThis as any)[FILE_DIFF_STORE_KEY] = fileDiffs;
+	(globalThis as any)[CODEMODE_TOPICS_KEY] = codemodeTopics;
+	const topicEntries = new Map<string, { title: string; summary: string }>();
+	(globalThis as any)[TOPIC_ENTRIES_KEY] = topicEntries;
+
 	let current: Group | undefined;
 	let activeCtx: ExtensionContext | undefined;
 	let warnedDisabledPresenter = false;
+
+	const recordCodemodeTopic = (rootId: string, rawArgs: unknown): boolean => {
+		if (!rootId || rawArgs === undefined || rawArgs === null) return false;
+		let parsed: any = rawArgs;
+		if (typeof rawArgs === "string") {
+			try {
+				parsed = JSON.parse(rawArgs);
+			} catch {
+				return false;
+			}
+		}
+		const title = typeof parsed?.title === "string" ? parsed.title.trim() : "";
+		const summary = typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
+		if (!title && !summary) return false;
+		const list = codemodeTopics.get(rootId) ?? [];
+		if (list.some((item) => item.title === title && item.summary === summary)) return false;
+		list.push({ title, summary });
+		codemodeTopics.set(rootId, list);
+		return true;
+	};
+
+	const recordMutation = (
+		id: string,
+		toolName: "edit" | "write",
+		args: any,
+		cwd: string,
+		result?: any,
+		isError?: boolean,
+		isPartial?: boolean,
+	) => {
+		if (!id) return;
+		const prev = fileDiffs.get(id);
+		const extractedPath = extractMutationPathFromArgs(args, result?.details);
+		const rawPath = extractedPath || (prev?.path && prev.path !== "?" ? prev.path : "?");
+		const target = shortPath(rawPath, cwd);
+		const diff = extractMutationDiffFromArgs(toolName, args, result?.details) ?? prev?.diff;
+		fileDiffs.set(id, {
+			toolName,
+			path: rawPath,
+			shortPath: target,
+			diff,
+			isError,
+			errorLine: isError ? firstErrorLine(result) : undefined,
+			isPartial,
+		});
+	};
 
 	const refreshIds = (ids: string[]) => {
 		if (!activeCtx?.hasUI || ids.length === 0) return;
@@ -222,7 +267,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 	): Group => {
 		const existing = groupOf.get(id);
 		if (existing) return existing;
-		current ??= { members: [] };
+		current ??= { members: [], startedAt: Date.now() };
 		current.members.push({
 			id,
 			toolName,
@@ -238,6 +283,9 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 	const reset = () => {
 		groupOf.clear();
+		fileDiffs.clear();
+		codemodeTopics.clear();
+		topicEntries.clear();
 		current = undefined;
 	};
 
@@ -245,14 +293,21 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		reset();
 		activeCtx = ctx;
 		const cwd = ctx.cwd;
-		const errorByCallId = new Map<string, string>();
+		const resultByCallId = new Map<string, any>();
 		const branch = ctx.sessionManager.getBranch();
 
 		for (const entry of branch) {
 			if (entry.type !== "message") continue;
 			const msg = entry.message as any;
-			if (msg.role === "toolResult" && msg.isError && typeof msg.toolCallId === "string") {
-				errorByCallId.set(msg.toolCallId, firstErrorLine(msg));
+			if (msg.role === "toolResult" && typeof msg.toolCallId === "string") {
+				resultByCallId.set(msg.toolCallId, msg);
+				if (msg.toolName === "codemode") {
+					for (const call of msg.details?.calls ?? msg.nestedCalls ?? []) {
+						if (call?.name === "update_topic" && call?.status !== "error") {
+							recordCodemodeTopic(msg.toolCallId, call.args ?? call.arguments);
+						}
+					}
+				}
 			}
 		}
 
@@ -266,9 +321,14 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 					current = undefined;
 				}
 				if (part.type !== "toolCall") continue;
+				const res = resultByCallId.get(part.id);
+				if (part.name === "edit" || part.name === "write") {
+					recordMutation(part.id, part.name, part.arguments, cwd, res, Boolean(res?.isError), false);
+				}
 				if (KIND_OF[part.name]) {
-					const errLine = errorByCallId.get(part.id);
-					assign(part.id, part.name, part.arguments, cwd, true, errLine !== undefined, errLine);
+					const isErr = Boolean(res?.isError);
+					const errLine = isErr ? firstErrorLine(res) : undefined;
+					assign(part.id, part.name, part.arguments, cwd, true, isErr, errLine);
 				} else {
 					current = undefined;
 				}
@@ -278,7 +338,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 		if (ctx.hasUI) {
 			ctx.ui.setToolsExpanded(false);
-			refreshIds([...groupOf.keys()]);
+			refreshIds([...groupOf.keys(), ...fileDiffs.keys()]);
 			const enabled = pi.pi?.cfgExtensionTranscriptPresenters?.get?.(pi.pi.settings);
 			if (enabled === false && !warnedDisabledPresenter) {
 				warnedDisabledPresenter = true;
@@ -313,6 +373,20 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 	pi.on("tool_execution_start", async (event, ctx) => {
 		activeCtx = ctx;
+		const parentId = (event as any).parentToolCallId;
+		if (parentId) {
+			const rootId = String(parentId).split("/")[0]!;
+			if (event.toolName === "update_topic" && recordCodemodeTopic(rootId, event.args)) {
+				refreshIds([rootId]);
+			}
+			return;
+		}
+		if (event.toolName === "edit" || event.toolName === "write") {
+			current = undefined;
+			recordMutation(event.toolCallId, event.toolName, event.args, ctx.cwd, undefined, false, true);
+			refreshIds([event.toolCallId]);
+			return;
+		}
 		if (!KIND_OF[event.toolName]) {
 			current = undefined;
 			return;
@@ -323,6 +397,25 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 	pi.on("tool_execution_end", async (event, ctx) => {
 		activeCtx = ctx;
+		if ((event as any).parentToolCallId) return;
+		if (event.toolName === "edit" || event.toolName === "write") {
+			const prev = fileDiffs.get(event.toolCallId);
+			recordMutation(
+				event.toolCallId,
+				event.toolName,
+				(event as any).args ?? { path: prev?.path },
+				ctx.cwd,
+				event.result,
+				event.isError,
+				false,
+			);
+			if (prev?.diff && !fileDiffs.get(event.toolCallId)?.diff) {
+				const cur = fileDiffs.get(event.toolCallId)!;
+				cur.diff = prev.diff;
+			}
+			refreshIds([event.toolCallId]);
+			return;
+		}
 		const group = groupOf.get(event.toolCallId);
 		const member = group?.members.find((m) => m.id === event.toolCallId);
 		if (!group || !member) return;
@@ -337,6 +430,52 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		activeCtx = undefined;
 	});
 
+	const presentFileMutation = (
+		block: Extract<TranscriptBlock, { type: "toolCall" }>,
+		cwd: string,
+	): TranscriptPresentation => {
+		const args = (block.args ?? {}) as Record<string, unknown>;
+		const rawPath = extractMutationPathFromArgs(args, (block.result as any)?.details);
+		const target = shortPath(rawPath || fileDiffs.get(block.id)?.path, cwd);
+		const isWrite = block.toolName === "write";
+		recordMutation(block.id, isWrite ? "write" : "edit", args, cwd, block.result, block.isError, block.isPartial);
+
+		const title = isWrite ? `Write(${target})` : `Update(${target})`;
+		const rows: TspSpan[][] = [];
+
+		if (block.isError) {
+			rows.push([{ t: `⎿ ${firstErrorLine(block.result)}`, s: "error" }]);
+		} else if (block.isPartial) {
+			rows.push([{ t: isWrite ? "⎿ Writing…" : "⎿ Editing…", s: "dim" }]);
+		} else if (isWrite) {
+			const lines = countTextLines(args.content);
+			const summary = lines > 0 ? `Wrote ${lineCountLabel(lines)}` : "Wrote file";
+			rows.push([{ t: `⎿ ${summary}  (ctrl+o expand)`, s: "dim" }]);
+		} else {
+			const rec = fileDiffs.get(block.id)?.diff;
+			const oldLines = rec ? rec.removed : countTextLines(args.old_text ?? args.oldText);
+			const newLines = rec ? rec.added : countTextLines(args.new_text ?? args.newText);
+			const delta =
+				oldLines > 0 || newLines > 0
+					? [
+							{ t: "⎿ Updated ", s: "dim" as const },
+							{ t: `+${newLines}`, s: "toolDiffAdded" as const },
+							{ t: " ", s: "dim" as const },
+							{ t: `-${oldLines}`, s: "toolDiffRemoved" as const },
+							{ t: "  (ctrl+o expand)", s: "dim" as const },
+						]
+					: [{ t: "⎿ Updated file  (ctrl+o expand)", s: "dim" as const }];
+			rows.push(delta);
+		}
+
+		return {
+			compact: {
+				label: [{ t: title, s: "toolTitle" }],
+				rows,
+			},
+		};
+	};
+
 	const presentGrouped = (block: Extract<TranscriptBlock, { type: "toolCall" }>): TranscriptPresentation => {
 		const group = groupOf.get(block.id);
 		if (!group) {
@@ -345,14 +484,16 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			if (block.isError) rows.push([{ t: `⎿ ${firstErrorLine(block.result)}`, s: "error" }]);
 			return {
 				compact: {
-					label: [{ t: singleLabel, s: "toolTitle" }],
+					label: [
+						{ t: singleLabel, s: "toolTitle" },
+						...(block.isPartial ? [] : [{ t: "  (ctrl+o expand)", s: "dim" as const }]),
+					],
 					...(rows.length ? { rows } : {}),
 				},
 			};
 		}
 
-		// Non-head members fold into the head unless they errored (errors always stay visible).
-		if (group.members[0].id !== block.id) {
+		if (group.members[0]!.id !== block.id) {
 			if (!block.isError) return "hidden";
 			const member = group.members.find((m) => m.id === block.id);
 			return {
@@ -372,19 +513,21 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		const rows: TspSpan[][] = [];
 
 		if (running) {
-			const active = [...group.members].reverse().find((m) => !m.done) ?? group.members[group.members.length - 1];
+			const secs = Math.max(0, Math.round((Date.now() - group.startedAt) / 1000));
+			const active = [...group.members].reverse().find((m) => !m.done) ?? group.members[group.members.length - 1]!;
 			labelSpans.push({ t: `${groupSummary(group, true)}…`, s: "toolTitle" });
+			labelSpans.push({ t: ` · ${secs}s`, s: "dim" });
 			if (failed > 0) labelSpans.push({ t: ` · ${failed} failed`, s: "error" });
 			rows.push([{ t: `⎿ ${active.label}`, s: "dim" }]);
 		} else {
-			const text = group.members.length === 1 ? group.members[0].label : groupSummary(group, false);
+			const text = group.members.length === 1 ? group.members[0]!.label : groupSummary(group, false);
 			labelSpans.push({ t: text, s: "toolTitle" });
 			if (failed > 0) labelSpans.push({ t: ` · ${failed} failed`, s: "error" });
 			labelSpans.push({ t: "  (ctrl+o expand)", s: "dim" });
 		}
 
-		if (group.members[0].error) {
-			rows.push([{ t: `⎿ ${group.members[0].errorLine ?? firstErrorLine(block.result)}`, s: "error" }]);
+		if (group.members[0]!.error) {
+			rows.push([{ t: `⎿ ${group.members[0]!.errorLine ?? firstErrorLine(block.result)}`, s: "error" }]);
 		}
 
 		return {
@@ -397,12 +540,29 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 	const presentGeneric = (block: Extract<TranscriptBlock, { type: "toolCall" }>): TranscriptPresentation => {
 		const args = (block.args ?? {}) as Record<string, unknown>;
-		const shortName = block.toolName.split("__").pop() ?? block.toolName;
-		const detail = oneLine(
-			String(args.command ?? args.path ?? args.query ?? args.code ?? args.url ?? ""),
-			120,
-		);
-		const title = detail ? `${shortName} ${detail}` : shortName;
+		if (block.toolName === "codemode" && typeof args.code === "string") {
+			for (const topic of extractTopicsFromCode(args.code)) {
+				recordCodemodeTopic(block.id, topic);
+			}
+		}
+		const displayName = formatMcpOrGenericToolName(block.toolName);
+		const rawDetail =
+			block.toolName === "codemode" && typeof args.code === "string"
+				? stripUpdateTopicCalls(args.code)
+				: String(
+						args.operation ??
+							args.command ??
+							args.path ??
+							args.query ??
+							args.pattern ??
+							args.prompt ??
+							args.description ??
+							args.code ??
+							args.url ??
+							"",
+				  );
+		const detail = oneLine(rawDetail, 120);
+		const title = detail ? `${displayName} ${detail}` : displayName;
 		const rows: TspSpan[][] = [];
 
 		if (block.isError) {
@@ -423,15 +583,25 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 	pi.registerTranscriptPresenter((block: TranscriptBlock): TranscriptPresentation => {
 		if (block.type !== "toolCall") return undefined;
+		if (INTERACTIVE_NATIVE_TOOLS.has(block.toolName)) return undefined;
 		if (KIND_OF[block.toolName]) return presentGrouped(block);
 		if (block.toolName === "todo" || block.toolName === "todo_write") {
 			return block.isError ? presentGeneric(block) : "hidden";
 		}
+		if (block.toolName === "update_topic") {
+			const args = (block.args ?? {}) as Record<string, unknown>;
+			const rawTitle = typeof args.title === "string" ? args.title.trim() : "";
+			const rawSummary = typeof args.summary === "string" ? args.summary.trim() : "";
+			if (rawTitle || rawSummary) {
+				topicEntries.set(block.id, { title: rawTitle, summary: rawSummary });
+			}
+			const summary = oneLine(String(rawSummary || rawTitle || ""), 200);
+			return summary ? { compact: { label: [{ t: summary, s: "text" }] } } : "hidden";
+		}
 		if (block.toolName === "edit" || block.toolName === "write") {
 			return presentFileMutation(block, activeCtx?.cwd ?? process.cwd());
 		}
-		if (isGenericCompactTool(block.toolName)) return presentGeneric(block);
-		return undefined;
+		return presentGeneric(block);
 	});
 
 	pi.on("before_agent_start", async (event) => {

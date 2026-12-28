@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
+import { FOOTER_WAKE_KEY } from "./painters.js";
 
 function visibleWidth(text: string): number {
 	if (typeof Bun !== "undefined" && typeof Bun.stringWidth === "function") {
@@ -309,6 +310,8 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 	let runtimeCache: { cwd: string; at: number; name: string | null } | null = null;
 	let gitCache: { cwd: string; at: number; info: GitInfo } | null = null;
 	let gitBusy = false;
+	let lastRenderedSig = "";
+	let wakeScheduled = false;
 
 	const shouldShow = (): boolean => {
 		if (mode === "on") return true;
@@ -362,11 +365,12 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		const SEP = `${fg(SEP_COLOR)} | ${RESET}`;
 		const SEP_WIDTH = 3;
 
+		const curLevel = model?.reasoning ? (pi.getThinkingLevel() ?? "off") : "";
+		lastRenderedSig = `${id}|${curLevel}`;
 		let modelText = `${fg(brand.rgb)}${brand.icon} ${displayName(id)}${RESET}`;
 		if (model?.reasoning) {
-			const level = pi.getThinkingLevel() ?? "off";
-			const levelColor = LEVEL_COLORS[level] ?? LEVEL_COLORS.off;
-			modelText += ` ${fg(levelColor)}${THINKING} ${level}${RESET}`;
+			const levelColor = LEVEL_COLORS[curLevel] ?? LEVEL_COLORS.off;
+			modelText += ` ${fg(levelColor)}${THINKING} ${curLevel}${RESET}`;
 		}
 
 		const usage = ctx.getContextUsage?.();
@@ -452,7 +456,35 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		activeCtx = ctx;
 		activeHost?.requestRender();
 	});
+	pi.on("message_end", async (_event, ctx) => {
+		activeCtx = ctx;
+		activeHost?.requestRender();
+	});
+	const wakeIfChanged = () => {
+		if (!activeCtx || !activeHost || wakeScheduled) return;
+		const m = activeCtx.model;
+		const sig = `${m?.id ?? "no-model"}|${m?.reasoning ? (pi.getThinkingLevel() ?? "off") : ""}`;
+		if (sig === lastRenderedSig) return;
+		wakeScheduled = true;
+		queueMicrotask(() => {
+			wakeScheduled = false;
+			activeHost?.requestRender();
+		});
+	};
+	(globalThis as any)[FOOTER_WAKE_KEY] = wakeIfChanged;
+
+	pi.on("model_select" as any, async (_event: any, ctx: ExtensionContext) => {
+		activeCtx = ctx;
+		activeHost?.requestRender();
+	});
+	pi.on("thinking_level_changed" as any, async (_event: any, ctx: ExtensionContext) => {
+		if (ctx) activeCtx = ctx;
+		activeHost?.requestRender();
+	});
 	pi.on("session_shutdown", async () => {
+		if ((globalThis as any)[FOOTER_WAKE_KEY] === wakeIfChanged) {
+			delete (globalThis as any)[FOOTER_WAKE_KEY];
+		}
 		activeHost = undefined;
 		activeCtx = undefined;
 	});

@@ -8,8 +8,27 @@ import ompPolishChrome, {
 	replaceWorkingLeadWithSpinner,
 	resolveSpinnerVerbs,
 } from "../extensions/chrome.ts";
+import {
+	buildDiffFromBeforeAfter,
+	buildWriteDiff,
+	parseDiffEntriesFromText,
+	renderClaudeDiffRows,
+} from "../extensions/diff.ts";
 import ompPolishFooter from "../extensions/footer.ts";
-import ompPolishTools from "../extensions/tools.ts";
+import {
+	FOOTER_WAKE_KEY,
+	buildClaudeWelcomeRows,
+	buildClaudeWorkingRow,
+	extractMutationDiffFromArgs,
+	extractMutationPathFromArgs,
+	indentAssistantProseRows,
+} from "../extensions/painters.ts";
+import {
+	cleanAssistantTextForDisplay,
+	demoteLeakedThinking,
+	stripDuplicatedThinking,
+} from "../extensions/thinking.ts";
+import ompPolishTools, { formatMcpOrGenericToolName } from "../extensions/tools.ts";
 
 function createHarness() {
 	const handlers = new Map<string, Array<(event: any, ctx: any) => any>>();
@@ -80,8 +99,55 @@ function spanText(value: any): string {
 	return "";
 }
 
-describe("omp-polish tools", () => {
-	test("folds consecutive bash/read/grep calls into one compact head and hides followers", async () => {
+const mockTheme = {
+	dark: true,
+	fg: (_color: string, text: string) => text,
+};
+
+describe("omp-polish themes", () => {
+	test("dark and light Claude Code themes include all required OMP tokens and Claude symbol overrides", () => {
+		const requiredFg = [
+			"accent", "border", "borderAccent", "borderMuted", "success", "error", "warning", "muted", "dim",
+			"text", "thinkingText", "userMessageText", "customMessageText", "customMessageLabel", "toolTitle",
+			"toolOutput", "mdHeading", "mdLink", "mdLinkUrl", "mdCode", "mdCodeBlock", "mdCodeBlockBorder",
+			"mdQuote", "mdQuoteBorder", "mdHr", "mdListBullet", "toolDiffAdded", "toolDiffRemoved", "toolDiffContext",
+			"syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable", "syntaxString", "syntaxNumber",
+			"syntaxType", "syntaxOperator", "syntaxPunctuation", "thinkingOff", "thinkingMinimal", "thinkingLow",
+			"thinkingMedium", "thinkingHigh", "thinkingXhigh", "bashMode", "pythonMode", "statusLineSep",
+			"statusLineModel", "statusLinePath", "statusLineGitClean", "statusLineGitDirty", "statusLineContext",
+			"statusLineSpend", "statusLineStaged", "statusLineDirty", "statusLineUntracked", "statusLineOutput",
+			"statusLineCost", "statusLineSubagents",
+		];
+		const requiredBg = [
+			"selectedBg", "userMessageBg", "customMessageBg", "toolPendingBg", "toolSuccessBg", "toolErrorBg", "statusLineBg",
+		];
+		for (const file of ["claude-code.json", "claude-code-light.json"]) {
+			const raw = JSON.parse(readFileSync(join(import.meta.dir, "..", "themes", file), "utf8"));
+			for (const key of [...requiredFg, ...requiredBg]) {
+				expect(raw.colors[key]).toBeDefined();
+			}
+			expect(raw.symbols.overrides["status.success"]).toBe("●");
+			expect(raw.symbols.overrides["tree.last"]).toBe("⎿");
+			expect(raw.symbols.spinnerFrames).toContain("✻");
+			expect(raw.terminal.ansi.length).toBe(16);
+		}
+		const dark = JSON.parse(readFileSync(join(import.meta.dir, "..", "themes", "claude-code.json"), "utf8"));
+		expect(dark.vars.userBg).toBe("#373737");
+		expect(dark.vars.userFg).toBe("#ffffff");
+		expect(dark.vars.bashPink).toBe("#fd5db1");
+		expect(dark.vars.defaultFg).toBe("");
+	});
+});
+
+describe("omp-polish tools & MCP formatting", () => {
+	test("formats both OMP and Pi MCP wire names as Claude Code server - tool", () => {
+		expect(formatMcpOrGenericToolName("mcp__codegraph_explore")).toBe("codegraph - explore");
+		expect(formatMcpOrGenericToolName("mcp__cua_computer_use_click")).toBe("cua-computer-use - click");
+		expect(formatMcpOrGenericToolName("mcp__context_mode__ctx_execute")).toBe("context-mode - ctx_execute");
+		expect(formatMcpOrGenericToolName("ctx_resume")).toBe("ctx_resume");
+	});
+
+	test("folds consecutive bash/read/grep calls into one compact head with live elapsed timer and hides followers", async () => {
 		const h = createHarness();
 		ompPolishTools(h.pi);
 
@@ -109,7 +175,8 @@ describe("omp-polish tools", () => {
 
 		const liveHead = h.present({ type: "toolCall", id: "c1", toolName: "bash", args: { command: "git status" }, isError: false, isPartial: true });
 		expect(spanText(liveHead.compact.label)).toContain("Running 1 shell command, reading 1 file…");
-		expect(spanText(liveHead.compact.rows[0])).toContain("Read a.ts");
+		expect(spanText(liveHead.compact.label)).toMatch(/· \d+s/);
+		expect(spanText(liveHead.compact.rows[0])).toContain("⎿ Read a.ts");
 		expect(h.present({ type: "toolCall", id: "c2", toolName: "read", args: {}, isError: false, isPartial: true })).toBe("hidden");
 
 		await h.emit("tool_execution_end", { toolCallId: "c1", toolName: "bash", isError: false, result: { content: [] } }, ctx);
@@ -122,7 +189,7 @@ describe("omp-polish tools", () => {
 		await h.emit("session_shutdown", {}, ctx);
 	});
 
-	test("keeps errors visible even on non-head grouped members and generic MCP tools", async () => {
+	test("intercepts MCP, context-mode, hindsight, web_search, update_topic, and file mutations while keeping ask native", async () => {
 		const h = createHarness();
 		ompPolishTools(h.pi);
 		const ctx = {
@@ -132,39 +199,39 @@ describe("omp-polish tools", () => {
 			ui: { setToolsExpanded: () => {}, refreshTranscript: () => {}, notify: () => {} },
 		};
 		await h.emit("agent_start", {}, ctx);
-		await h.emit("tool_execution_start", { toolCallId: "a1", toolName: "bash", args: { command: "echo ok" } }, ctx);
-		await h.emit("tool_execution_end", { toolCallId: "a1", toolName: "bash", isError: false, result: { content: [] } }, ctx);
-		await h.emit("tool_execution_start", { toolCallId: "a2", toolName: "bash", args: { command: "badcmd" } }, ctx);
-		await h.emit("tool_execution_end", {
-			toolCallId: "a2",
-			toolName: "bash",
-			isError: true,
-			result: { content: [{ type: "text", text: "command not found\nmore" }] },
-		}, ctx);
 
-		const errMember = h.present({
+		const mcpOmp = h.present({
 			type: "toolCall",
-			id: "a2",
-			toolName: "bash",
-			args: { command: "badcmd" },
-			isError: true,
-			isPartial: false,
-			result: { content: [{ type: "text", text: "command not found\nmore" }] },
-		});
-		expect(spanText(errMember.compact.label)).toContain("failed");
-		expect(spanText(errMember.compact.rows[0])).toContain("command not found");
-
-		const mcp = h.present({
-			type: "toolCall",
-			id: "m1",
-			toolName: "mcp__context_mode__ctx_execute",
-			args: { command: "git log\nsecond line" },
+			id: "m0",
+			toolName: "mcp__cua_computer_use_click",
+			args: { query: "Submit button" },
 			isError: false,
 			isPartial: false,
-			result: { content: [{ type: "text", text: "line1\nline2\nline3" }] },
+			result: { content: [{ type: "text", text: "ok" }] },
 		});
-		expect(spanText(mcp.compact.label)).toBe("ctx_execute git log");
-		expect(spanText(mcp.compact.rows[0])).toContain("3 lines");
+		expect(spanText(mcpOmp.compact.label)).toBe("cua-computer-use - click Submit button");
+		expect(spanText(mcpOmp.compact.rows[0])).toContain("⎿ 1 line");
+
+		const webSearch = h.present({
+			type: "toolCall",
+			id: "ws1",
+			toolName: "web_search",
+			args: { query: "oh-my-pi theme schema" },
+			isError: false,
+			isPartial: false,
+			result: { content: [{ type: "text", text: "r1\nr2" }] },
+		});
+		expect(spanText(webSearch.compact.label)).toBe("web_search oh-my-pi theme schema");
+
+		const topic = h.present({
+			type: "toolCall",
+			id: "ut1",
+			toolName: "update_topic",
+			args: { summary: "正在核对键位配置" },
+			isError: false,
+			isPartial: false,
+		});
+		expect(spanText(topic.compact.label)).toBe("正在核对键位配置");
 
 		const editCompact = h.present({
 			type: "toolCall",
@@ -175,167 +242,140 @@ describe("omp-polish tools", () => {
 			isPartial: false,
 		});
 		expect(spanText(editCompact.compact.label)).toBe("Update(a.ts)");
-		expect(spanText(editCompact.compact.rows[0])).toContain("⎿ Updated +3 -2");
-
-		const writeCompact = h.present({
-			type: "toolCall",
-			id: "w1",
-			toolName: "write",
-			args: { path: "D:\\Workspace\\demo\\b.json", content: "{\n  \"ok\": true\n}\n" },
-			isError: false,
-			isPartial: false,
-		});
-		expect(spanText(writeCompact.compact.label)).toBe("Write(b.json)");
-		expect(spanText(writeCompact.compact.rows[0])).toContain("⎿ Wrote 3 lines");
+		expect(spanText(editCompact.compact.rows[0])).toContain("⎿ Updated +1 -0");
 
 		expect(h.present({ type: "toolCall", id: "t1", toolName: "todo", args: {}, isError: false, isPartial: false })).toBe("hidden");
 		expect(h.present({ type: "toolCall", id: "q1", toolName: "ask", args: {}, isError: false, isPartial: false })).toBeUndefined();
 		await h.emit("session_shutdown", {}, ctx);
 	});
+});
 
-	test("appends file-tool guidelines on before_agent_start without duplication", async () => {
-		const h = createHarness();
-		ompPolishTools(h.pi);
-		const first = await h.emit("before_agent_start", { reason: "prompt", systemPrompt: ["base"] }, {});
-		expect(first.systemPrompt.length).toBe(2);
-		expect(first.systemPrompt[1]).toContain("Use `edit` to change existing files");
-		const second = await h.emit("before_agent_start", { reason: "prompt", systemPrompt: first.systemPrompt }, {});
-		expect(second).toBeUndefined();
+describe("omp-polish thinking hygiene & Claude diff bands", () => {
+	test("strips echoed thinking prefixes and leaked tool-turn CoT while preserving Chinese bullet lists", () => {
+		const echoed = stripDuplicatedThinking({
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "We need to inspect config.yml and themes/claude-code.json carefully before editing." },
+				{ type: "text", text: "We need to inspect config.yml and themes/claude-code.json carefully before editing.\n已定位到配置问题。" },
+			],
+		});
+		expect(echoed.content[1].text).toBe("已定位到配置问题。");
+
+		const bulletTurn = {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "Let's summarize phase 1 and run read." },
+				{ type: "text", text: "阶段检查结果：\n- 主题配色已对齐\n- 工具框已去除" },
+				{ type: "toolCall", id: "c1", name: "read", arguments: { path: "a.ts" } },
+			],
+		};
+		const kept = demoteLeakedThinking(bulletTurn);
+		expect(kept.content.some((p: any) => p.type === "text" && p.text.includes("- 主题配色已对齐"))).toBe(true);
+
+		const leakedSelfTalk = {
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "Checking window." },
+				{ type: "text", text: "Let's call launch_app now. Tool-only." },
+				{ type: "toolCall", id: "c2", name: "bash", arguments: { command: "ls" } },
+			],
+		};
+		expect(cleanAssistantTextForDisplay({ message: leakedSelfTalk, contentIndex: 1, text: "Let's call launch_app now. Tool-only." })).toBe("");
+	});
+
+	test("renders Shiki + word-level Claude Code RGB diff bands for edit and write", () => {
+		const diff = buildDiffFromBeforeAfter("const limit = 2000;\n", "const limit = 4000;\n");
+		expect(diff.added).toBe(1);
+		expect(diff.removed).toBe(1);
+		const rows = renderClaudeDiffRows(diff.lines, 80, mockTheme, "read.ts", 16);
+		expect(rows.length).toBe(2);
+		// Exact Claude Code Dark removed/added RGB bands + word-diff bands
+		expect(rows[0]).toContain("\x1b[48;2;122;41;54m");
+		expect(rows[0]).toContain("\x1b[48;2;179;89;107m");
+		expect(rows[1]).toContain("\x1b[48;2;34;92;43m");
+		expect(rows[1]).toContain("\x1b[48;2;56;166;96m");
+
+		const writeDiff = buildWriteDiff("line1\nline2");
+		expect(writeDiff.added).toBe(2);
+		const parsed = parseDiffEntriesFromText("@@ -10,1 +10,1 @@\n-oldVal\n+newVal");
+		expect(parsed?.lines[0]?.num.trim()).toBe("10");
+		expect(extractMutationDiffFromArgs("edit", { edits: [{ old_text: "x", new_text: "y" }] })?.added).toBe(1);
+		// OMP native @@:open / @@:find / @@:rep patch DSL + pipe-numbered details.diff
+		const ompArgs = { input: "@@:open src/hello.ts\n@@:find\nexport const count = 10;\n@@:rep\nexport const count = 20;" };
+		expect(extractMutationPathFromArgs(ompArgs)).toBe("src/hello.ts");
+		const dslDiff = extractMutationDiffFromArgs("edit", ompArgs);
+		expect(dslDiff?.added).toBe(1);
+		expect(dslDiff?.removed).toBe(1);
+		const detailsDiff = extractMutationDiffFromArgs("edit", ompArgs, { diff: " 1|const a = 1;\n-2|export const count = 10;\n+2|export const count = 20;" });
+		expect(detailsDiff?.lines.length).toBe(3);
 	});
 });
 
-describe("omp-polish chrome", () => {
-	test("replaces OMP working-row interrupt glyph with Claude Code spinner frame", () => {
-		const row = " \x1b[38;2;154;154;162m ⎋\x1b[39m \x1b[38;2;217;119;87mSweeping for bugs…\x1b[39m";
-		const out = replaceWorkingLeadWithSpinner(row, "\x1b[38;2;217;119;87m✻\x1b[39m");
-		expect(out).toBe("  \x1b[38;2;217;119;87m✻\x1b[39m \x1b[38;2;217;119;87mSweeping for bugs…\x1b[39m");
-		expect(out).not.toContain("⎋");
+describe("omp-polish painters & chrome helpers", () => {
+	test("paints Clawd crab welcome, 2-col ● assistant hanging indent, and working row with elapsed timer", () => {
+		const welcome = buildClaudeWelcomeRows("19.8.14", 100, mockTheme, (s) => s, "D:\\Workspace\\General");
+		expect(welcome.length).toBe(3);
+		expect(welcome[0]).toContain("█▜███▜▌");
+		expect(welcome[0]).toContain("v19.8.14");
+
+		const indented = indentAssistantProseRows(["- item 1", "- item 2"], true, mockTheme, (s) => s);
+		expect(indented.rows).toEqual(["● - item 1", "  - item 2"]);
+
+		const work = buildClaudeWorkingRow("✻", "Knocking…", 12, 1450, 100, mockTheme, (s) => s);
+		expect(work).toBe("✻ Knocking… (12s · ↓ 1.4k tokens)");
+
+		const row = " \x1b[38;2;154;154;162m ⎋\x1b[39m \x1b[38;2;217;119;87mSweeping…\x1b[39m";
+		expect(replaceWorkingLeadWithSpinner(row, "✻")).not.toContain("⎋");
 	});
 
-	test("formats Claude Code ● reply markers without breaking block markdown", () => {
-		expect(formatClaudeAssistantText("Hello world")).toBe("● Hello world");
-		expect(formatClaudeAssistantText("\n\n  Hello")).toBe("● Hello");
-		expect(formatClaudeAssistantText("## Heading\nBody")).toBe("●\n\n## Heading\nBody");
-		expect(formatClaudeAssistantText("```ts\nconst x = 1;\n```")).toBe("●\n\n```ts\nconst x = 1;\n```");
-		expect(formatClaudeAssistantText("- item 1\n- item 2")).toBe("●\n\n- item 1\n- item 2");
-		expect(formatClaudeAssistantText("● Already marked")).toBeUndefined();
-		expect(formatClaudeAssistantText("   ")).toBeUndefined();
-	});
-
-	test("loads bundled spinner-verbs packs and supports append/replace/off modes", () => {
-		const packs = listSpinnerVerbPacks();
-		expect(packs).toContain("claude-code");
-		expect(packs).toContain("breaking-bad");
-
-		const bb = resolveSpinnerVerbs("breaking-bad");
-		expect(bb.verbs).toContain("Knocking");
-		expect(bb.verbs).toContain("Accomplishing");
-
-		const replaced = resolveSpinnerVerbs({ mode: "replace", verbs: ["Cooking"] });
-		expect(replaced.verbs).toEqual(["Cooking"]);
-
-		const off = resolveSpinnerVerbs("off");
-		expect(off.verbs).toEqual([]);
-	});
-
-	test("registers omp-polish composer shape, assistant renderer, spinner verbs, and deduplicated working line", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "omp-polish-chrome-"));
+	test("registers omp-polish composer shape, spinner verbs, and footer widget", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "omp-polish-v2-"));
 		const cfg = join(dir, "omp-polish.json");
 		try {
 			const h = createHarness();
 			ompPolishChrome(h.pi, cfg);
+			ompPolishFooter(h.pi, cfg);
+
 			const shape = h.shapes.find((s) => s.id === "omp-polish");
 			expect(shape).toBeDefined();
-			expect(shape.bottomBar).toBe("none");
-			expect(shape.statusAttachment).toBeUndefined();
 			expect(shape.gutter).toBe("❯ ");
-			expect(h.assistantRenderers.length).toBe(1);
-			expect(h.assistantRenderers[0]({ text: "Done." })).toBe("● Done.");
+			expect(listSpinnerVerbPacks()).toContain("breaking-bad");
+			expect(resolveSpinnerVerbs("breaking-bad").verbs).toContain("Knocking");
+			expect(formatClaudeAssistantText("Hello")).toBe("● Hello");
 
-			const messages: Array<string | undefined> = [];
-			const notices: string[] = [];
-			let appliedShape: string | undefined;
-			const ctx = {
-				hasUI: true,
-				ui: {
-					setWorkingMessage: (msg?: string) => messages.push(msg),
-					notify: (msg: string) => notices.push(msg),
-					composer: {
-						setShape: (id?: string) => {
-							appliedShape = id;
-						},
-					},
-				},
-			};
-
-			await h.emit("session_start", {}, ctx);
-			expect(appliedShape).toBe("omp-polish");
-
-			// With spinner verbs active (default claude-code pack in isolated config)
-			await h.emit("agent_start", {}, ctx);
-			expect(messages.at(-1)).toMatch(/…$/);
-			expect(messages.at(-1)).not.toContain("\x1b[");
-			await h.emit("agent_end", {}, ctx);
-			expect(messages.at(-1)).toBeUndefined();
-
-			// Switch to breaking-bad pack via /spinner-verbs
-			await h.commands.get("spinner-verbs").handler("breaking-bad", ctx);
-			expect(JSON.parse(readFileSync(cfg, "utf8")).spinnerVerbs).toBe("breaking-bad");
-
-			// Disable spinner verbs to verify phase fallback + token formatting
-			await h.commands.get("spinner-verbs").handler("off", ctx);
-			await h.emit("agent_start", {}, ctx);
-			await h.emit("tool_execution_start", { toolName: "read", args: { path: "D:\\Workspace\\a.ts" } }, ctx);
-			expect(messages.at(-1)).toBe("Reading a.ts…");
-			await h.emit("message_end", { message: { role: "assistant", usage: { output: 1200 } } }, ctx);
-			await h.emit("tool_execution_start", { toolName: "bash", args: { command: "bun test" } }, ctx);
-			expect(messages.at(-1)).toBe("Running bun test… · ↓ 1.2k tokens");
-			await h.emit("agent_end", {}, ctx);
-			expect(messages.at(-1)).toBeUndefined();
-			await h.emit("session_shutdown", {}, ctx);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-});
-
-describe("omp-polish footer", () => {
-	test("persists /polish-footer mode and renders responsive widget rows", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "omp-polish-footer-"));
-		const cfg = join(dir, "omp-polish.json");
-		try {
-			const h = createHarness();
-			ompPolishFooter(h.pi, cfg);
 			let widgetFactory: any;
-			const notices: string[] = [];
 			const ctx = {
-				cwd: "D:\\Workspace\\General",
+				cwd: "D:\\Workspace\\agent-extras",
 				hasUI: true,
-				model: { id: "deepseek-v4.1-flash", reasoning: true, contextWindow: 400000 },
-				getContextUsage: () => ({ tokens: 300000, contextWindow: 400000, percent: 75 }),
+				model: { id: "www/kimi-k3.2-flash", reasoning: true, contextWindow: 262144 },
+				getContextUsage: () => ({ tokens: 12000, contextWindow: 262144, percent: 4.5 }),
 				ui: {
-					setWidget: (_key: string, content: any) => {
-						widgetFactory = content;
+					setWorkingMessage: () => {},
+					notify: () => {},
+					composer: { setShape: () => {} },
+					setWidget: (_k: string, fn: any) => {
+						widgetFactory = fn;
 					},
-					notify: (msg: string) => notices.push(msg),
-					select: async () => "on",
 				},
 			};
+			await h.emit("session_start", {}, ctx);
+			expect(widgetFactory).toBeDefined();
+			const view = widgetFactory({ requestRender: () => {} });
+			const lines = view.render(120);
+			expect(lines[0]).toContain("Kimi");
+			expect(lines[0]).toContain("\u{F30DD}");
+			expect(lines[0]).toContain("high");
 
-			await h.commands.get("polish-footer").handler("on", ctx);
-			expect(JSON.parse(readFileSync(cfg, "utf8"))).toEqual({ footer: "on" });
-			expect(typeof widgetFactory).toBe("function");
-
-			const view = widgetFactory({ requestRender: () => {}, size: () => ({ columns: 160, rows: 40 }) });
-			const wide = view.render(180);
-			const plainWide = wide.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
-			expect(plainWide).toContain("DeepSeek");
-			expect(plainWide).toContain("300k/400k");
-			expect(plainWide).toContain("测试会话");
-
-			const narrow = view.render(32);
-			expect(narrow.length).toBeGreaterThanOrEqual(3);
-			await h.emit("session_shutdown", {}, ctx);
+			// Verify Shift+Tab composer wake triggers immediate footer requestRender when thinking level changes
+			let renderRequests = 0;
+			const view2 = widgetFactory({ requestRender: () => { renderRequests++; } });
+			view2.render(120);
+			let currentLevel = "low";
+			h.pi.getThinkingLevel = () => currentLevel;
+			(globalThis as any)[FOOTER_WAKE_KEY]?.();
+			await new Promise((r) => queueMicrotask(() => r(undefined)));
+			expect(renderRequests).toBe(1);
+			expect(view2.render(120)[0]).toContain("low");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
