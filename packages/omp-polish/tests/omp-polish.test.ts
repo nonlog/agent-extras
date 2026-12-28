@@ -25,6 +25,7 @@ import {
 	extractMutationDiffFromArgs,
 	extractMutationPathFromArgs,
 	indentAssistantProseRows,
+	patchTranscriptInstanceForClaudeSpacing,
 } from "../extensions/painters.ts";
 import {
 	cleanAssistantTextForDisplay,
@@ -539,6 +540,36 @@ describe("omp-polish painters & chrome helpers", () => {
 			"subagents.focus=Messaging",
 			"subagents.focus=Controls",
 		]);
+
+		// Verify Shell.transcript compact-run unpacking so consecutive compact tool calls separate by 1 blank row
+		class MockTranscript {
+			items: any[] = [];
+			blocks() {
+				return this.items;
+			}
+			shownBlocks() {
+				return this.items;
+			}
+			append(factory: any, options?: any) {
+				const entry = { factory, compact: options?.compact ?? (() => false) };
+				this.items.push(entry);
+				return entry;
+			}
+			insertBefore(_anchor: any, factory: any, options?: any) {
+				const entry = { factory, compact: options?.compact ?? (() => false) };
+				this.items.unshift(entry);
+				return entry;
+			}
+		}
+		const mockT = new MockTranscript();
+		mockT.append(() => null, { compact: () => true });
+		expect(mockT.items[0].compact()).toBe(true);
+		let replayed = 0;
+		patchTranscriptInstanceForClaudeSpacing(mockT, { replayHistory: () => { replayed++; } });
+		expect(mockT.items[0].compact()).toBe(false);
+		expect(replayed).toBe(1);
+		mockT.append(() => null, { compact: () => true, prompt: false });
+		expect(mockT.items[1].compact()).toBe(false);
 	});
 
 	test("registers omp-polish composer shape, spinner verbs, and footer widget", async () => {

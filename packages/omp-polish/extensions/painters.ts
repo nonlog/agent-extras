@@ -23,7 +23,59 @@ export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v6");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v7");
+const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
+const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v1");
+const NOT_COMPACT_ACCESSOR = () => false;
+
+/**
+ * Strip `options.compact` on OMP's main `Shell.transcript` (`Transcript.prototype.append` / `insertBefore`)
+ * so `Transcript.separator(above, below)` always inserts 1 blank row (`marginTop: 1`) between consecutive
+ * compact tool calls and `▎ update_topic` blocks (while preserving `spacedBelow` on Welcome and `0` rows on hidden blocks).
+ */
+export function patchTranscriptInstanceForClaudeSpacing(transcript: any, host?: any): boolean {
+	if (!transcript || typeof transcript !== "object") return false;
+	const proto = Object.getPrototypeOf(transcript);
+	if (proto && !(proto as any)[TRANSCRIPT_SPACING_PATCHED_KEY]) {
+		const origAppend = proto.append;
+		if (typeof origAppend === "function") {
+			proto.append = function (factory: any, options?: any) {
+				const nextOpts = options && "compact" in options ? { ...options, compact: undefined } : options;
+				return origAppend.call(this, factory, nextOpts);
+			};
+		}
+		const origInsertBefore = proto.insertBefore;
+		if (typeof origInsertBefore === "function") {
+			proto.insertBefore = function (anchor: any, factory: any, options?: any) {
+				const nextOpts = options && "compact" in options ? { ...options, compact: undefined } : options;
+				return origInsertBefore.call(this, anchor, factory, nextOpts);
+			};
+		}
+		(proto as any)[TRANSCRIPT_SPACING_PATCHED_KEY] = true;
+	}
+
+	let changed = false;
+	for (const listGetter of [transcript.blocks, transcript.shownBlocks]) {
+		if (typeof listGetter !== "function") continue;
+		const entries = listGetter.call(transcript);
+		if (!Array.isArray(entries)) continue;
+		for (const block of entries) {
+			if (block && typeof block === "object" && block.compact !== NOT_COMPACT_ACCESSOR) {
+				try {
+					const wasCompact = typeof block.compact === "function" && block.compact() === true;
+					block.compact = NOT_COMPACT_ACCESSOR;
+					if (wasCompact) changed = true;
+				} catch {}
+			}
+		}
+	}
+	if (changed && typeof host?.replayHistory === "function") {
+		try {
+			host.replayHistory({ preserveDock: true });
+		} catch {}
+	}
+	return true;
+}
 
 // Claude Code's 17x5 pixel mascot sampled into 2x2 quadrant blocks (matching pi-polish/header.ts)
 export const CLAUDE_CRAB = [" █▜███▜▌ ", "▀██████▛▘", " ▘▘   ▘▘ "] as const;
@@ -699,12 +751,30 @@ export async function installClaudePainters(): Promise<boolean> {
 
 	try {
 		void preloadOmpSyntaxHighlighter();
-		const [paintMod, widthMod, ansiMod, mdMod] = await Promise.all([
+		const [paintMod, widthMod, ansiMod, mdMod, caMod] = await Promise.all([
 			import("@oh-my-pi/pi-tui/term/paint"),
 			import("@oh-my-pi/pi-tui/text/width"),
 			import("@oh-my-pi/pi-tui/text/ansi"),
 			import("@oh-my-pi/pi-tui/text/markdown/index"),
+			import("@oh-my-pi/pi-coding-agent").catch(() => undefined),
 		]);
+
+		// Patch InteractiveMode -> Shell.transcript so top-level consecutive compact tool calls get 1 blank row
+		const InteractiveMode = (caMod as any)?.InteractiveMode;
+		if (InteractiveMode?.prototype && !InteractiveMode.prototype[INTERACTIVE_MODE_PATCHED_KEY]) {
+			for (const methodName of ["init", "renderInitialMessages", "rebuildChatFromMessages"] as const) {
+				const origMethod = InteractiveMode.prototype[methodName];
+				if (typeof origMethod === "function") {
+					InteractiveMode.prototype[methodName] = function (...args: any[]) {
+						try {
+							patchTranscriptInstanceForClaudeSpacing(this?.shell?.transcript, this?.shell?.host);
+						} catch {}
+						return origMethod.apply(this, args);
+					};
+				}
+			}
+			InteractiveMode.prototype[INTERACTIVE_MODE_PATCHED_KEY] = true;
+		}
 
 		const { definePainter, defineRolePainter, painterFor, releasePaintCache, roleOf, EMPTY_BLOCK } = paintMod as any;
 		const { padTo, truncate, visibleWidth, wrap, replaceTabs } = widthMod as any;
@@ -778,6 +848,28 @@ export async function installClaudePainters(): Promise<boolean> {
 		};
 		defineRolePainter("col", "omp.transcript", paintClaudeSpacedColumn);
 		defineRolePainter("col", "omp.activity", paintClaudeSpacedColumn);
+
+		// 0a-2. Background job / daemon status rows (`omp.status-block`) -> Flush column-0 `●` dot (removing OMP's 1-space indent)
+		defineRolePainter("col", "omp.status-block", (node: any, cx: any) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const statusList: readonly any[] = node?.props?.()?.term?.rows ?? [];
+			if (!Array.isArray(statusList) || statusList.length === 0) return EMPTY_BLOCK;
+			const out: string[] = [];
+			for (const row of statusList) {
+				const parts = (row?.parts ?? []).flatMap((part: any) =>
+					part && part.text !== "" ? [part.color ? cx.theme.fg(part.color, part.text) : String(part.text)] : [],
+				);
+				if (parts.length === 0) continue;
+				const explicitIndent = typeof row?.indent === "number" && row.indent > 0 ? Math.max(2, row.indent - 1) : 0;
+				const lead = " ".repeat(explicitIndent);
+				const cont = " ".repeat(explicitIndent > 0 ? explicitIndent : 2);
+				const lines = wrap(replaceTabs(parts.join(" ")), Math.max(1, cx.width - Math.max(lead.length, cont.length)));
+				lines.forEach((ln: string, idx: number) => {
+					out.push(`${idx === 0 ? lead : cont}${ln}`);
+				});
+			}
+			return out.length > 0 ? { rows: out } : EMPTY_BLOCK;
+		});
 
 		// 0b. Docked Todo HUD -> Genuine Claude Code flat checklist (`N tasks (...)` + `✔` / `◼` / `◻`, no `TODO` spine tree)
 		defineRolePainter("col", "omp.hud.todo", (node: any, cx: any) => {
