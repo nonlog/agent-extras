@@ -376,6 +376,16 @@ describe("omp-polish painters & chrome helpers", () => {
 			await new Promise((r) => queueMicrotask(() => r(undefined)));
 			expect(renderRequests).toBe(1);
 			expect(view2.render(120)[0]).toContain("low");
+
+			// Verify async /model <model-id> mutation (where OMP emits no extension event and editor doesn't repaint) still refreshes footer automatically
+			const beforeSwitchRenders = renderRequests;
+			ctx.model = { id: "www/gpt-6.3-astra", reasoning: true, contextWindow: 500000 };
+			await new Promise((r) => setTimeout(r, 260));
+			expect(renderRequests).toBeGreaterThan(beforeSwitchRenders);
+			expect(view2.render(120)[0]).toContain("GPT");
+			expect(view2.render(120)[0]).toContain("Astra");
+			view2.dispose();
+			await h.emit("session_shutdown", {}, ctx);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

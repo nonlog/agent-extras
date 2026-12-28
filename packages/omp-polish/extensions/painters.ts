@@ -23,7 +23,7 @@ export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v3");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v4");
 
 // Claude Code's 17x5 pixel mascot sampled into 2x2 quadrant blocks (matching pi-polish/header.ts)
 export const CLAUDE_CRAB = [" █▜███▜▌ ", "▀██████▛▘", " ▘▘   ▘▘ "] as const;
@@ -679,6 +679,22 @@ export async function installClaudePainters(): Promise<boolean> {
 			};
 			defineRolePainter("col", "omp.editor", paintClaudeComposer);
 			defineRolePainter("col", "omp.editor", paintClaudeComposer, { prefix: true });
+		}
+
+		// 5c. Wake footer whenever HUD status notice, status-line panel, or role track repaints (e.g. async /model <id> or Ctrl+P switch)
+		for (const [kind, role] of [
+			["row", "omp.hud.activity"],
+			["col", "omp.status.panel"],
+			["status", "omp.status"],
+			["row", "omp.track"],
+		] as const) {
+			const origHudPainter = safePainterFor({ kind, props: () => ({ role }) } as any);
+			if (typeof origHudPainter === "function") {
+				defineRolePainter(kind, role, (node: any, cx: any) => {
+					try { (globalThis as any)[FOOTER_WAKE_KEY]?.(); } catch {}
+					return origHudPainter(node, cx);
+				});
+			}
 		}
 
 		// 6. Tool Blocks & Presented Rows -> Claude Code Status ● + ⎿ + Inline Shiki/Word Diffs + ▎ update_topic

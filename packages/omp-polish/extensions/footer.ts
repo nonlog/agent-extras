@@ -311,7 +311,25 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 	let gitCache: { cwd: string; at: number; info: GitInfo } | null = null;
 	let gitBusy = false;
 	let lastRenderedSig = "";
+	let lastNotifiedSig = "";
 	let wakeScheduled = false;
+	let watchTimer: ReturnType<typeof setInterval> | undefined;
+
+	const clearWatchTimer = () => {
+		if (watchTimer !== undefined) {
+			clearInterval(watchTimer);
+			watchTimer = undefined;
+		}
+	};
+
+	const computeSig = (ctx = activeCtx): string => {
+		if (!ctx) return "";
+		const m = ctx.model;
+		const key = m ? `${(m as any).provider ?? ""}/${m.id}` : "no-model";
+		const level = m?.reasoning ? (pi.getThinkingLevel() ?? "off") : "";
+		const sName = pi.getSessionName() ?? "";
+		return `${key}|${level}|${sName}`;
+	};
 
 	const shouldShow = (): boolean => {
 		if (mode === "on") return true;
@@ -366,7 +384,8 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		const SEP_WIDTH = 3;
 
 		const curLevel = model?.reasoning ? (pi.getThinkingLevel() ?? "off") : "";
-		lastRenderedSig = `${id}|${curLevel}`;
+		lastRenderedSig = computeSig(ctx);
+		lastNotifiedSig = lastRenderedSig;
 		let modelText = `${fg(brand.rgb)}${brand.icon} ${displayName(id)}${RESET}`;
 		if (model?.reasoning) {
 			const levelColor = LEVEL_COLORS[curLevel] ?? LEVEL_COLORS.off;
@@ -427,6 +446,7 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		activeCtx = ctx;
 		if (!ctx.hasUI) return;
 		if (!shouldShow()) {
+			clearWatchTimer();
 			activeHost = undefined;
 			ctx.ui.setWidget(WIDGET_KEY, undefined, { placement: "belowEditor" });
 			return;
@@ -435,10 +455,16 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 			WIDGET_KEY,
 			(ui) => {
 				activeHost = ui;
+				clearWatchTimer();
+				watchTimer = setInterval(wakeIfChanged, 200);
+				(watchTimer as any).unref?.();
 				return {
 					render: (width: number) => renderLines(width),
 					dispose: () => {
-						if (activeHost === ui) activeHost = undefined;
+						if (activeHost === ui) {
+							activeHost = undefined;
+							clearWatchTimer();
+						}
 					},
 				};
 			},
@@ -462,9 +488,9 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 	});
 	const wakeIfChanged = () => {
 		if (!activeCtx || !activeHost || wakeScheduled) return;
-		const m = activeCtx.model;
-		const sig = `${m?.id ?? "no-model"}|${m?.reasoning ? (pi.getThinkingLevel() ?? "off") : ""}`;
-		if (sig === lastRenderedSig) return;
+		const sig = computeSig();
+		if (!sig || sig === lastRenderedSig || sig === lastNotifiedSig) return;
+		lastNotifiedSig = sig;
 		wakeScheduled = true;
 		queueMicrotask(() => {
 			wakeScheduled = false;
@@ -482,6 +508,7 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		activeHost?.requestRender();
 	});
 	pi.on("session_shutdown", async () => {
+		clearWatchTimer();
 		if ((globalThis as any)[FOOTER_WAKE_KEY] === wakeIfChanged) {
 			delete (globalThis as any)[FOOTER_WAKE_KEY];
 		}
