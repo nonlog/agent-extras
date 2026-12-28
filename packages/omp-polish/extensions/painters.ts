@@ -23,7 +23,7 @@ export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v5");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v6");
 
 // Claude Code's 17x5 pixel mascot sampled into 2x2 quadrant blocks (matching pi-polish/header.ts)
 export const CLAUDE_CRAB = [" █▜███▜▌ ", "▀██████▛▘", " ▘▘   ▘▘ "] as const;
@@ -410,6 +410,262 @@ export function buildClaudeTodoHudRows(
 	return rows;
 }
 
+// Genuine Claude Code `*_FOR_SUBAGENTS_ONLY` identity palette (cli.js / tweakcc defaultSettings.ts)
+export const SUBAGENT_LEAD_RGB: readonly [number, number, number] = [8, 145, 178]; // cyan_FOR_SUBAGENTS_ONLY
+export const SUBAGENT_WORKER_RGBS: ReadonlyArray<readonly [number, number, number]> = [
+	[37, 99, 235], // blue_FOR_SUBAGENTS_ONLY
+	[22, 163, 74], // green_FOR_SUBAGENTS_ONLY
+	[147, 51, 234], // purple_FOR_SUBAGENTS_ONLY
+	[234, 88, 12], // orange_FOR_SUBAGENTS_ONLY
+	[219, 39, 119], // pink_FOR_SUBAGENTS_ONLY
+	[202, 138, 4], // yellow_FOR_SUBAGENTS_ONLY
+	[220, 38, 38], // red_FOR_SUBAGENTS_ONLY
+];
+const SUBAGENT_COLLAPSED_LIMIT = 3;
+const SUBAGENT_CALL_ELAPSED_MIN_MS = 5000;
+
+function subagentRgbSpan(rgb: readonly [number, number, number], text: string, bold = true): string {
+	const prefix = bold ? `\x1b[1;38;2;${rgb[0]};${rgb[1]};${rgb[2]}m` : `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m`;
+	const suffix = bold ? `${BOLD_OFF}${FG_RESET}` : FG_RESET;
+	return `${prefix}${text}${suffix}`;
+}
+
+function hashSubagentKey(key: string): number {
+	let h = 2166136261;
+	for (let i = 0; i < key.length; i++) {
+		h ^= key.charCodeAt(i);
+		h = Math.imul(h, 16777619);
+	}
+	return h >>> 0;
+}
+
+function shortSubagentModelId(raw: unknown): string {
+	if (typeof raw !== "string") return "";
+	const trimmed = raw.trim();
+	if (!trimmed) return "";
+	return trimmed.includes("/") ? (trimmed.split("/").pop() ?? trimmed) : trimmed;
+}
+
+function formatSubagentCallElapsed(ms: number): string {
+	if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+	const secs = Math.round(ms / 1000);
+	return `${Math.floor(secs / 60)}m${secs % 60}s`;
+}
+
+export interface SubagentHudHit {
+	row: number;
+	col: number;
+	width: number;
+	height: number;
+	node: any;
+	act: string;
+}
+
+interface SubagentForestBranch {
+	label: string;
+	entry?: any;
+	children: SubagentForestBranch[];
+}
+
+function buildSubagentForest(entries: readonly any[]): SubagentForestBranch[] {
+	const roots: SubagentForestBranch[] = [];
+	const byId = new Map<string, SubagentForestBranch>();
+	for (const entry of entries) {
+		const rawId = String(entry?.id ?? "").trim();
+		if (!rawId) continue;
+		let parent: SubagentForestBranch | undefined;
+		let segStart = 0;
+		for (;;) {
+			const dot = rawId.indexOf(".", segStart);
+			const segEnd = dot === -1 ? rawId.length : dot;
+			const prefixId = rawId.slice(0, segEnd);
+			let branch = byId.get(prefixId);
+			if (!branch) {
+				branch = { label: rawId.slice(segStart, segEnd), children: [] };
+				byId.set(prefixId, branch);
+				(parent ? parent.children : roots).push(branch);
+			}
+			parent = branch;
+			if (dot === -1) break;
+			segStart = dot + 1;
+		}
+		if (parent) parent.entry = entry;
+	}
+	return roots;
+}
+
+function limitSubagentForest(
+	nodes: SubagentForestBranch[],
+	limit: number,
+	state: { items: number; live: boolean },
+	preview: boolean,
+): void {
+	let visible = 0;
+	for (const branch of nodes) {
+		if (state.items >= limit) break;
+		if (branch.entry) {
+			state.items++;
+			if (preview && branch.entry.call?.live && typeof branch.entry.call.startedAt === "number") {
+				state.live = true;
+			}
+		}
+		limitSubagentForest(branch.children, limit, state, preview);
+		if (branch.entry || branch.children.length > 0) nodes[visible++] = branch;
+	}
+	nodes.length = visible;
+}
+
+/**
+ * Genuine Claude Code SpinnerTree / Teammate Subagents HUD (`CF8` & `nAK` in Claude Code cli.js):
+ * - Preceded by 1 blank row (`marginTop: 1`), 2-space indent aligning with Todo HUD & tool sub-rows
+ * - Leader row: dim `┌─ ` + bold cyan `team-lead` (`rgb(8,145,178)`) + dim ` · N running` (+ dim ` · <key> to view`)
+ * - Worker rows: dim 2-char `├─ ` / `└─ ` (never 1-char `⎿` and no coral `●` dot) + `@<Name>` in deterministic
+ *   per-agent `*_FOR_SUBAGENTS_ONLY` RGB color + dim `[model]` badge + dim `: <description>`
+ * - Preserves OMP click hit targets (`subagents.focus=<id>` and `subagents.toggle`).
+ */
+export function buildClaudeSubagentsHudRows(
+	entries: readonly any[],
+	options: {
+		expanded?: boolean;
+		livePreview?: boolean;
+		hubKey?: string;
+		nowMs?: number;
+		node?: any;
+	},
+	width: number,
+	theme: { fg: (c: string, t: string) => string },
+	truncateFn: (s: string, w: number) => string,
+	visWidthFn: (s: string) => number = (s) => s.replace(/\x1b\[[0-9;]*m/g, "").length,
+): { rows: string[]; hits: SubagentHudHit[]; hasLiveTimer: boolean } {
+	if (width <= 6 || !Array.isArray(entries) || entries.length === 0) {
+		return { rows: [], hits: [], hasLiveTimer: false };
+	}
+
+	const expanded = Boolean(options.expanded);
+	const preview = Boolean(options.livePreview);
+	const total = entries.length;
+	const maxItems = total <= SUBAGENT_COLLAPSED_LIMIT || expanded ? total : SUBAGENT_COLLAPSED_LIMIT;
+	const toggleMode: "expand" | "collapse" | undefined =
+		total <= SUBAGENT_COLLAPSED_LIMIT ? undefined : expanded ? "collapse" : "expand";
+
+	// Deterministic color assignment per agent ID with linear-probe deduplication across concurrent siblings
+	const colorById = new Map<string, readonly [number, number, number]>();
+	const usedSlots = new Set<number>();
+	for (const entry of entries) {
+		const id = String(entry?.id ?? "");
+		if (!id || colorById.has(id)) continue;
+		let slot = hashSubagentKey(id) % SUBAGENT_WORKER_RGBS.length;
+		if (usedSlots.size < SUBAGENT_WORKER_RGBS.length) {
+			while (usedSlots.has(slot)) slot = (slot + 1) % SUBAGENT_WORKER_RGBS.length;
+			usedSlots.add(slot);
+		}
+		colorById.set(id, SUBAGENT_WORKER_RGBS[slot]!);
+	}
+
+	const dim = (s: string) => theme.fg("dim", s);
+	const hubHint = options.hubKey?.trim() ? dim(` · ${options.hubKey.trim().toLowerCase()} to view`) : "";
+	const leaderRow = truncateFn(
+		`  ${dim("┌─ ")}${subagentRgbSpan(SUBAGENT_LEAD_RGB, "team-lead", true)}${dim(` · ${total} running`)}${hubHint}`,
+		width,
+	);
+
+	const rows: string[] = ["", leaderRow];
+	const hits: SubagentHudHit[] = [];
+	const forest = buildSubagentForest(entries);
+	const treeState = { items: 0, live: false };
+	limitSubagentForest(forest, maxItems, treeState, preview);
+	const now = options.nowMs ?? Date.now();
+	const verticalGuide = `${dim("│")}  `;
+	const blankGuide = "   ";
+
+	const walk = (siblings: readonly SubagentForestBranch[], guides: string) => {
+		siblings.forEach((branch, idx) => {
+			const isLast = idx === siblings.length - 1 && !(guides === "" && toggleMode !== undefined);
+			const connector = dim(isLast ? "└─ " : "├─ ");
+			const lead = `  ${guides}${connector}`;
+			const nextGuides = `${guides}${isLast ? blankGuide : verticalGuide}`;
+			const topRow = rows.length;
+
+			if (branch.entry) {
+				const entry = branch.entry;
+				const id = String(entry.id ?? branch.label);
+				const rgb = colorById.get(id) ?? SUBAGENT_WORKER_RGBS[0]!;
+				const handle = subagentRgbSpan(rgb, `@${branch.label}`, true);
+				const rawAgent = typeof entry.agent === "string" ? entry.agent.trim() : "";
+				const typeTag =
+					rawAgent && rawAgent !== "task" && rawAgent.toLowerCase() !== branch.label.toLowerCase()
+						? dim(` (${rawAgent})`)
+						: "";
+				const shortModel = shortSubagentModelId(entry.model?.identity);
+				const modelTag = shortModel ? dim(` [${shortModel}]`) : "";
+				const rawSummary = String(entry.description ?? entry.preview ?? "").replace(/\s+/g, " ").trim();
+				const waitTag = entry.waiting && !rawSummary ? dim(" (waiting)") : "";
+				const summary = rawSummary ? dim(`: ${rawSummary}`) : waitTag;
+				rows.push(truncateFn(`${lead}${handle}${typeTag}${modelTag}${summary}`, width));
+
+				if (preview && entry.call && typeof entry.call.tool === "string" && entry.call.tool.trim()) {
+					const call = entry.call;
+					const callPrefix = `  ${nextGuides}${branch.children.length > 0 ? `${dim("│")} ` : ""}${dim(`${RESULT_BRANCH} `)}`;
+					const statusMark = call.live
+						? ""
+						: call.error
+							? `${theme.fg("error", "✘")} `
+							: `${theme.fg("success", "✔")} `;
+					const toolName = theme.fg(call.live ? "muted" : "dim", String(call.tool).trim());
+					const detailText =
+						typeof call.detail === "string" && call.detail.trim()
+							? dim(`: ${call.detail.replace(/\s+/g, " ").trim()}`)
+							: "";
+					const elapsedMs = call.live && typeof call.startedAt === "number" ? Math.max(0, now - call.startedAt) : 0;
+					const elapsedTag =
+						elapsedMs > SUBAGENT_CALL_ELAPSED_MIN_MS
+							? `${dim(" · ")}${theme.fg("warning", formatSubagentCallElapsed(elapsedMs))}`
+							: "";
+					const budget = Math.max(0, width - visWidthFn(callPrefix));
+					const body = truncateFn(`${statusMark}${toolName}${detailText}${elapsedTag}`, budget);
+					rows.push(`${callPrefix}${body}`);
+				}
+
+				hits.push({
+					row: topRow,
+					col: 0,
+					width,
+					height: rows.length - topRow,
+					node: options.node,
+					act: `subagents.focus=${id}`,
+				});
+			} else {
+				rows.push(truncateFn(`${lead}${dim(`@${branch.label}`)}`, width));
+			}
+
+			if (branch.children.length > 0) {
+				walk(branch.children, nextGuides);
+			}
+		});
+	};
+
+	walk(forest, "");
+
+	if (toggleMode) {
+		const hiddenCount = Math.max(0, total - treeState.items);
+		const label =
+			toggleMode === "expand"
+				? `… +${hiddenCount} more — expand`
+				: "… show less";
+		hits.push({
+			row: rows.length,
+			col: 0,
+			width,
+			height: 1,
+			node: options.node,
+			act: "subagents.toggle",
+		});
+		rows.push(truncateFn(`  ${dim("└─ ")}${dim(label)}`, width));
+	}
+
+	return { rows, hits, hasLiveTimer: treeState.live };
+}
+
 export function indentAssistantProseRows(
 	rows: readonly string[],
 	markFirstRow: boolean,
@@ -531,6 +787,36 @@ export async function installClaudePainters(): Promise<boolean> {
 			if (!model || !view || model.compact?.()) return EMPTY_BLOCK;
 			const rows = buildClaudeTodoHudRows(view, Boolean(model.expanded?.()), cx.width, cx.theme, wrap, replaceTabs);
 			return rows.length > 0 ? { rows } : EMPTY_BLOCK;
+		});
+
+		// 0c. Docked Subagents HUD -> Genuine Claude Code SpinnerTree (`┌─ team-lead` cyan + multi-color `@Name` + dim description)
+		defineRolePainter("col", "omp.hud.subagents", (node: any, cx: any) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const model = node?.props?.()?.term?.subagents;
+			const entries = model?.entries?.() ?? [];
+			if (!model || !Array.isArray(entries) || entries.length === 0) return EMPTY_BLOCK;
+			const livePreview = Boolean(model.livePreview?.());
+			const needsClock =
+				livePreview &&
+				entries.some((e: any) => e?.call?.live && typeof e.call.startedAt === "number");
+			const nowMs = needsClock && typeof cx.now === "function" ? cx.now() : Date.now();
+			const built = buildClaudeSubagentsHudRows(
+				entries,
+				{
+					expanded: Boolean(model.expanded?.()),
+					livePreview,
+					hubKey: typeof model.hubKey === "function" ? model.hubKey() : undefined,
+					nowMs,
+					node,
+				},
+				cx.width,
+				cx.theme,
+				truncate,
+				visibleWidth,
+			);
+			return built.rows.length > 0
+				? { rows: built.rows, ...(built.hits.length > 0 ? { hits: built.hits } : {}) }
+				: EMPTY_BLOCK;
 		});
 
 		// 1. Welcome Card -> Claude Code 3-line Coral Clawd Crab

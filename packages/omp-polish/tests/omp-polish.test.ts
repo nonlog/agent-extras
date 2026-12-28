@@ -17,6 +17,8 @@ import {
 import ompPolishFooter from "../extensions/footer.ts";
 import {
 	FOOTER_WAKE_KEY,
+	SUBAGENT_LEAD_RGB,
+	buildClaudeSubagentsHudRows,
 	buildClaudeTodoHudRows,
 	buildClaudeWelcomeRows,
 	buildClaudeWorkingRow,
@@ -249,6 +251,133 @@ describe("omp-polish tools & MCP formatting", () => {
 		expect(h.present({ type: "toolCall", id: "q1", toolName: "ask", args: {}, isError: false, isPartial: false })).toBeUndefined();
 		await h.emit("session_shutdown", {}, ctx);
 	});
+
+	test("formats single and batch task subagent calls in genuine Claude Code Agent style", async () => {
+		const h = createHarness();
+		ompPolishTools(h.pi);
+		const ctx = {
+			cwd: "D:\\Workspace\\demo",
+			hasUI: false,
+			sessionManager: { getBranch: () => [] },
+			ui: { setToolsExpanded: () => {}, refreshTranscript: () => {}, notify: () => {} },
+		};
+		await h.emit("agent_start", {}, ctx);
+
+		// 1. Batch async-launched subagents (matching the user's 3-worker screenshot)
+		const batchAsync = h.present({
+			type: "toolCall",
+			id: "task-batch-1",
+			toolName: "task",
+			args: {
+				context: "Audit Executor custom apps",
+				tasks: [
+					{ name: "ConduitIcon", task: "Update Executor conduit app icon to new brand" },
+					{ name: "Messaging", model: "www/gpt-6.2-sol", task: "Find bugs and performance issues in five services" },
+					{ name: "Controls", model: "www/gpt-6.2-sol", task: "Review five repos for bugs and performance" },
+				],
+			},
+			isError: false,
+			isPartial: false,
+			result: {
+				content: [{ type: "text", text: "Launched 3 background tasks" }],
+				details: {
+					results: [
+						{ id: "ConduitIcon", agent: "task", resolvedModel: "www/kimi-k3.2-flash", exitCode: 0, durationMs: 0 },
+						{ id: "Messaging", agent: "task", resolvedModel: "www/gpt-6.2-sol", exitCode: 0, durationMs: 0 },
+						{ id: "Controls", agent: "task", resolvedModel: "www/gpt-6.2-sol", exitCode: 0, durationMs: 0 },
+					],
+					totalDurationMs: 120,
+					async: { state: "running", jobId: "j1", type: "task" },
+				},
+			},
+		});
+		expect(spanText(batchAsync.compact.label)).toContain("3 background agents launched");
+		expect(batchAsync.compact.rows.length).toBe(3);
+		expect(spanText(batchAsync.compact.rows[0])).toBe(
+			"├─ ConduitIcon [kimi-k3.2-flash]: Update Executor conduit app icon to new brand",
+		);
+		expect(spanText(batchAsync.compact.rows[1])).toBe(
+			"├─ Messaging [gpt-6.2-sol]: Find bugs and performance issues in five services",
+		);
+		expect(spanText(batchAsync.compact.rows[2])).toBe(
+			"└─ Controls [gpt-6.2-sol]: Review five repos for bugs and performance",
+		);
+
+		// 2. Batch streaming & finished states
+		const batchRunning = h.present({
+			type: "toolCall",
+			id: "task-batch-2",
+			toolName: "task",
+			args: {
+				context: "Search repos",
+				tasks: [
+					{ name: "RepoA", agent: "scout", task: "Scan repo A" },
+					{ name: "RepoB", agent: "scout", task: "Scan repo B" },
+				],
+			},
+			isError: false,
+			isPartial: true,
+		});
+		expect(spanText(batchRunning.compact.label)).toBe("Running 2 scout agents…");
+
+		const batchFinished = h.present({
+			type: "toolCall",
+			id: "task-batch-3",
+			toolName: "task",
+			args: {
+				context: "Search repos",
+				tasks: [
+					{ name: "RepoA", task: "Scan repo A" },
+					{ name: "RepoB", task: "Scan repo B" },
+				],
+			},
+			isError: false,
+			isPartial: false,
+			result: {
+				content: [],
+				details: {
+					results: [
+						{ id: "RepoA", agent: "task", exitCode: 0, durationMs: 4200 },
+						{ id: "RepoB", agent: "task", exitCode: 1, durationMs: 5100, error: "timeout" },
+					],
+					totalDurationMs: 5100,
+				},
+			},
+		});
+		expect(spanText(batchFinished.compact.label)).toContain("2 agents finished");
+		expect(spanText(batchFinished.compact.label)).toContain("1 failed");
+		expect(spanText(batchFinished.compact.rows[1])).toContain("· failed");
+
+		// 3. Single specialist agent
+		const singleDone = h.present({
+			type: "toolCall",
+			id: "task-single-1",
+			toolName: "task",
+			args: { name: "ConduitIcon", agent: "scout", task: "Inspect conduit svg assets" },
+			isError: false,
+			isPartial: false,
+			result: {
+				content: [{ type: "text", text: "ok" }],
+				details: {
+					results: [
+						{
+							id: "ConduitIcon",
+							agent: "scout",
+							exitCode: 0,
+							tokens: 8420,
+							durationMs: 14200,
+							resolvedModel: "www/deepseek-v4.1-flash",
+						},
+					],
+					totalDurationMs: 14200,
+				},
+			},
+		});
+		expect(spanText(singleDone.compact.label)).toBe("Scout(ConduitIcon: Inspect conduit svg assets) [deepseek-v4.1-flash]");
+		expect(spanText(singleDone.compact.rows[0])).toContain("⎿ Done (8.4k tokens · 14s)");
+
+		await h.emit("session_shutdown", {}, ctx);
+	});
 });
 
 describe("omp-polish thinking hygiene & Claude diff bands", () => {
@@ -358,6 +487,58 @@ describe("omp-polish painters & chrome helpers", () => {
 		expect(todoRows[4]).toContain("◻");
 		expect(todoRows.join("\n")).not.toContain("├─");
 		expect(todoRows.join("\n")).not.toContain("└─");
+
+		const subHud = buildClaudeSubagentsHudRows(
+			[
+				{
+					id: "ConduitIcon",
+					agent: "task",
+					description: "Update Executor conduit app icon to new brand",
+					model: { identity: "www/kimi-k3.2-flash" },
+				},
+				{
+					id: "Messaging",
+					agent: "task",
+					description: "Find bugs and performance issues in five services",
+					model: { identity: "www/gpt-6.2-sol" },
+				},
+				{
+					id: "Controls",
+					agent: "reviewer",
+					description: "Review five repos for bugs and performance",
+					model: { identity: "www/gpt-6.2-sol" },
+				},
+			],
+			{ expanded: false, livePreview: false, hubKey: "Alt+A" },
+			120,
+			mockTheme,
+			(s) => s,
+		);
+		expect(subHud.rows[0]).toBe("");
+		expect(subHud.rows[1]).toContain("┌─ ");
+		expect(subHud.rows[1]).toContain(`\x1b[1;38;2;${SUBAGENT_LEAD_RGB.join(";")}mteam-lead`);
+		expect(subHud.rows[1]).toContain("· 3 running · alt+a to view");
+		expect(subHud.rows[1]).not.toContain("Subagents");
+		expect(subHud.rows[2]).toContain("├─ ");
+		expect(subHud.rows[2]).toContain("@ConduitIcon");
+		expect(subHud.rows[2]).toContain("[kimi-k3.2-flash]");
+		expect(subHud.rows[2]).not.toContain("●");
+		expect(subHud.rows[3]).toContain("├─ ");
+		expect(subHud.rows[3]).toContain("@Messaging");
+		expect(subHud.rows[4]).toContain("└─ ");
+		expect(subHud.rows[4]).toContain("@Controls");
+		expect(subHud.rows[4]).toContain("(reviewer)");
+		// Verify all 3 concurrent workers received distinct Claude Code subagent RGB identity colors
+		const rgbMatches = subHud.rows
+			.slice(2, 5)
+			.map((r) => /\x1b\[1;38;2;(\d+;\d+;\d+)m@/.exec(r)?.[1])
+			.filter(Boolean);
+		expect(new Set(rgbMatches).size).toBe(3);
+		expect(subHud.hits.map((h) => h.act)).toEqual([
+			"subagents.focus=ConduitIcon",
+			"subagents.focus=Messaging",
+			"subagents.focus=Controls",
+		]);
 	});
 
 	test("registers omp-polish composer shape, spinner verbs, and footer widget", async () => {

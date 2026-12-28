@@ -152,6 +152,34 @@ function countTextLines(value: unknown): number {
 	return value.replace(/\r\n/g, "\n").trimEnd().split("\n").length;
 }
 
+function shortModelName(raw: unknown): string {
+	if (typeof raw !== "string") return "";
+	const trimmed = raw.trim();
+	if (!trimmed) return "";
+	return trimmed.includes("/") ? (trimmed.split("/").pop() ?? trimmed) : trimmed;
+}
+
+function formatTaskDuration(ms: unknown): string {
+	if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
+	if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
+	const secs = Math.round(ms / 1000);
+	if (secs < 60) return `${secs}s`;
+	return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+}
+
+function formatTaskTokens(tokens: unknown): string {
+	if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return "";
+	return tokens < 1000 ? `${tokens} tokens` : `${(tokens / 1000).toFixed(1)}k tokens`;
+}
+
+function formatSpecialistAgentTitle(agent: string): string {
+	const trimmed = agent.trim();
+	if (!trimmed || trimmed === "task") return "Agent";
+	return /^[a-z][a-z0-9_-]*$/.test(trimmed)
+		? trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+		: trimmed;
+}
+
 function extractTopicsFromCode(code: string): Array<{ title: string; summary: string }> {
 	const found: Array<{ title: string; summary: string }> = [];
 	const callRe = /tools\.update_topic\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
@@ -538,6 +566,189 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		};
 	};
 
+	const presentTask = (block: Extract<TranscriptBlock, { type: "toolCall" }>): TranscriptPresentation => {
+		const args = (block.args ?? {}) as Record<string, unknown>;
+		const details = ((block.result as any)?.details ?? {}) as Record<string, any>;
+		const results: any[] = Array.isArray(details.results) ? details.results : [];
+		const progress: any[] = Array.isArray(details.progress) ? details.progress : [];
+		const rawTasks: any[] = Array.isArray(args.tasks)
+			? (args.tasks as any[])
+			: args.task || args.steps || args.name || args.description || args.agent
+				? [args]
+				: [];
+
+		const itemCount = Math.max(rawTasks.length, results.length, progress.length);
+		const items: Array<{
+			name: string;
+			agent: string;
+			summary: string;
+			model: string;
+			failed: boolean;
+			aborted: boolean;
+			error?: string;
+			tokens?: number;
+			durationMs?: number;
+			currentTool?: string;
+		}> = [];
+
+		for (let i = 0; i < itemCount; i++) {
+			const raw = rawTasks[i] ?? {};
+			const res = results[i] ?? {};
+			const prog = progress[i] ?? {};
+			const name = String(raw.name ?? raw.id ?? res.id ?? prog.id ?? "").trim();
+			const agent = String(raw.agent ?? res.agent ?? prog.agent ?? "task").trim() || "task";
+			const rawStep = Array.isArray(raw.steps) && raw.steps.length > 0 ? String(raw.steps[0] ?? "") : "";
+			const rawSummary = String(
+				raw.description ??
+					res.description ??
+					prog.description ??
+					raw.task ??
+					res.assignment ??
+					prog.assignment ??
+					res.task ??
+					prog.task ??
+					rawStep ??
+					"",
+			).replace(/^Complete assignment thoroughly:\s*/i, "");
+			const summary = oneLine(rawSummary, 84);
+			const model = shortModelName(res.resolvedModel ?? raw.model);
+			const aborted = Boolean(res.aborted);
+			const failed = aborted || (typeof res.exitCode === "number" && res.exitCode !== 0);
+			const usageTokens =
+				typeof res.tokens === "number"
+					? res.tokens
+					: typeof res.usage?.totalTokens === "number"
+						? res.usage.totalTokens
+						: typeof res.usage?.input === "number" || typeof res.usage?.output === "number"
+							? Number(res.usage?.input ?? 0) + Number(res.usage?.output ?? 0)
+							: typeof prog.tokens === "number"
+								? prog.tokens
+								: undefined;
+			items.push({
+				name,
+				agent,
+				summary,
+				model,
+				failed,
+				aborted,
+				error: typeof res.error === "string" ? res.error : undefined,
+				tokens: usageTokens,
+				durationMs: typeof res.durationMs === "number" ? res.durationMs : prog.durationMs,
+				currentTool: typeof prog.currentTool === "string" ? prog.currentTool : undefined,
+			});
+		}
+
+		const isAsyncRunning = details.async?.state === "running";
+
+		// Multi-agent batch (`>= 2` items) -> Genuine Claude Code `hHK` / `n2K` batch tree
+		if (items.length >= 2) {
+			const distinctAgents = new Set(items.map((it) => it.agent).filter(Boolean));
+			const sharedType =
+				distinctAgents.size === 1 && !distinctAgents.has("task") ? [...distinctAgents][0]! : "";
+			const noun = sharedType ? `${sharedType} agents` : "agents";
+			const failedCount = items.filter((it) => it.failed).length;
+			const label: TspSpan[] = [];
+
+			if (block.isPartial) {
+				label.push(
+					{ t: "Running ", s: "toolTitle" },
+					{ t: String(items.length), s: "toolTitle" },
+					{ t: ` ${noun}…`, s: "toolTitle" },
+				);
+			} else if (isAsyncRunning) {
+				label.push(
+					{ t: `${items.length} background ${noun} launched`, s: "toolTitle" },
+					{ t: "  (alt+a to manage · ctrl+o expand)", s: "dim" },
+				);
+			} else {
+				label.push({ t: `${items.length} ${noun} finished`, s: "toolTitle" });
+				if (failedCount > 0) label.push({ t: ` · ${failedCount} failed`, s: "error" });
+				label.push({ t: "  (ctrl+o expand)", s: "dim" });
+			}
+
+			const MAX_SHOWN = 6;
+			const shown = items.slice(0, MAX_SHOWN);
+			const hiddenCount = Math.max(0, items.length - shown.length);
+			const rows: TspSpan[][] = shown.map((it, idx) => {
+				const isLast = idx === shown.length - 1 && hiddenCount === 0;
+				const connector = isLast ? "└─ " : "├─ ";
+				const displayHandle =
+					it.name || (it.agent !== "task" ? formatSpecialistAgentTitle(it.agent) : `Agent ${idx + 1}`);
+				const rowSpans: TspSpan[] = [
+					{ t: connector, s: "dim" },
+					{ t: displayHandle, s: "toolTitle" },
+				];
+				if (it.model) rowSpans.push({ t: ` [${it.model}]`, s: "dim" });
+				if (it.summary && it.summary.toLowerCase() !== displayHandle.toLowerCase()) {
+					rowSpans.push({ t: `: ${it.summary}`, s: "dim" });
+				}
+				if (!block.isPartial && !isAsyncRunning && it.failed) {
+					rowSpans.push({ t: it.aborted ? " · aborted" : " · failed", s: "error" });
+				}
+				return rowSpans;
+			});
+
+			if (hiddenCount > 0) {
+				rows.push([{ t: `└─ … +${hiddenCount} more (ctrl+o expand)`, s: "dim" }]);
+			}
+			if (block.isError && results.length === 0) {
+				rows.push([{ t: `⎿ ${firstErrorLine(block.result)}`, s: "error" }]);
+			}
+
+			return {
+				compact: {
+					label,
+					...(rows.length > 0 ? { rows } : {}),
+				},
+			};
+		}
+
+		// Single-agent call (`0` or `1` item) -> Genuine Claude Code `NHK` / `kHK`: `● Agent(<description>)` + `⎿ ...`
+		const single = items[0];
+		const typeTitle = formatSpecialistAgentTitle(single?.agent ?? String(args.agent ?? "task"));
+		const fallbackContext = typeof args.context === "string" ? oneLine(args.context, 76) : "";
+		const desc =
+			single?.name && single?.summary && !single.summary.toLowerCase().startsWith(single.name.toLowerCase())
+				? oneLine(`${single.name}: ${single.summary}`, 84)
+				: single?.summary || single?.name || fallbackContext;
+		const titleText = desc ? `${typeTitle}(${desc})` : typeTitle;
+		const label: TspSpan[] = [{ t: titleText, s: "toolTitle" }];
+		if (single?.model) label.push({ t: ` [${single.model}]`, s: "dim" });
+
+		const rows: TspSpan[][] = [];
+		if (block.isError || single?.failed) {
+			const errMsg = single?.aborted
+				? "Aborted"
+				: single?.error
+					? oneLine(single.error, 140)
+					: firstErrorLine(block.result);
+			rows.push([{ t: `⎿ ${errMsg}`, s: "error" }]);
+		} else if (block.isPartial) {
+			const liveStep = single?.currentTool ? `${single.currentTool}…` : "Initializing…";
+			rows.push([{ t: `⎿ ${liveStep}`, s: "dim" }]);
+		} else if (isAsyncRunning) {
+			rows.push([
+				{ t: "⎿ Backgrounded agent", s: "dim" },
+				{ t: "  (alt+a to manage · ctrl+o expand)", s: "dim" },
+			]);
+		} else if (block.result) {
+			const stats: string[] = [];
+			const tok = formatTaskTokens(single?.tokens);
+			const dur = formatTaskDuration(single?.durationMs ?? details.totalDurationMs);
+			if (tok) stats.push(tok);
+			if (dur) stats.push(dur);
+			const doneSummary = stats.length > 0 ? `Done (${stats.join(" · ")})` : "Done";
+			rows.push([{ t: `⎿ ${doneSummary}  (ctrl+o expand)`, s: "dim" }]);
+		}
+
+		return {
+			compact: {
+				label,
+				...(rows.length > 0 ? { rows } : {}),
+			},
+		};
+	};
+
 	const presentGeneric = (block: Extract<TranscriptBlock, { type: "toolCall" }>): TranscriptPresentation => {
 		const args = (block.args ?? {}) as Record<string, unknown>;
 		if (block.toolName === "codemode" && typeof args.code === "string") {
@@ -600,6 +811,9 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		}
 		if (block.toolName === "edit" || block.toolName === "write") {
 			return presentFileMutation(block, activeCtx?.cwd ?? process.cwd());
+		}
+		if (block.toolName === "task") {
+			return presentTask(block);
 		}
 		return presentGeneric(block);
 	});
