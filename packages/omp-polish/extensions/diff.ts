@@ -352,7 +352,8 @@ export function renderClaudeDiffRows(
 	}
 
 	const { addedBg, removedBg, addedGutter, removedGutter } = palette;
-	const inner = Math.max(10, width - 2);
+	const outerPad = width > 4 ? " " : "";
+	const inner = Math.max(10, width - (outerPad ? 2 : 0));
 	const out = shown.map((entry, idx) => {
 		const gutterText = `    ${entry.num} ${entry.sign === " " ? " " : entry.sign} `;
 		const gutter =
@@ -362,15 +363,15 @@ export function renderClaudeDiffRows(
 					? `${removedGutter}${gutterText}${FG_RESET}`
 					: theme.fg("dim", gutterText);
 		const text = truncateAnsi(`${gutter}${highlighted[idx]!}`, inner);
-		if (entry.sign === " ") return text;
+		if (entry.sign === " ") return `${outerPad}${text}`;
 		const bg = entry.sign === "+" ? addedBg : removedBg;
 		const pad = " ".repeat(Math.max(0, inner - visibleWidth(text)));
-		return `${bg}${text.replace(/\x1b\[(?:0|49)?m/g, (m) => `${m}${bg}`)}${pad}${BG_RESET}`;
+		return `${outerPad}${bg}${text.replace(/\x1b\[(?:0|49)?m/g, (m) => `${m}${bg}`)}${pad}${BG_RESET}`;
 	});
 
 	const hidden = entries.length - shown.length;
 	if (hidden > 0) {
-		out.push(truncateAnsi(theme.fg("dim", `    … +${hidden} lines (${expandHintText})`), width));
+		out.push(`${outerPad}${truncateAnsi(theme.fg("dim", `    … +${hidden} lines (${expandHintText})`), inner)}`);
 	}
 	return out;
 }

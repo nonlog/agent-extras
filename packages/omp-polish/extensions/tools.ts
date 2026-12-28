@@ -4,6 +4,7 @@ import type { TspSpan } from "@oh-my-pi/pi-wire";
 import { extractMutationDiffFromArgs,
 	extractMutationPathFromArgs, CODEMODE_TOPICS_KEY,
 	TOPIC_ENTRIES_KEY, FILE_DIFF_STORE_KEY, type RecordedFileMutation } from "./painters.js";
+import { getActiveThinkingMode } from "./thinking.js";
 
 const FILE_TOOL_GUIDELINES_MARKER = "<!-- omp-polish:file-tool-guidelines -->";
 const FILE_TOOL_GUIDELINES_BLOCK = [
@@ -14,9 +15,10 @@ const FILE_TOOL_GUIDELINES_BLOCK = [
 	"- Use `write` to create new files or fully rewrite small ones instead of `cat <<EOF`, `echo`/`printf` redirection, or `tee` (`write` creates missing parent directories automatically).",
 ].join("\n");
 
-type Kind = "bash" | "read" | "search" | "list";
+type Kind = "bash" | "eval" | "read" | "search" | "list";
 const KIND_OF: Record<string, Kind> = {
 	bash: "bash",
+	eval: "eval",
 	read: "read",
 	grep: "search",
 	find: "search",
@@ -26,6 +28,7 @@ const KIND_OF: Record<string, Kind> = {
 
 const VERBS: Record<Kind, [done: string, running: string, one: string, many: string]> = {
 	bash: ["Ran", "Running", "shell command", "shell commands"],
+	eval: ["Evaluated", "Evaluating", "script", "scripts"],
 	read: ["Read", "Reading", "file", "files"],
 	search: ["Searched", "Searching", "pattern", "patterns"],
 	list: ["Listed", "Listing", "directory", "directories"],
@@ -79,6 +82,8 @@ function toolLabel(toolName: string, args: any, cwd: string): string {
 	switch (toolName) {
 		case "bash":
 			return `$ ${oneLine(String(args?.command ?? ""), 140)}`;
+		case "eval":
+			return `eval ${oneLine(String(args?.code ?? args?.script ?? ""), 140)}`;
 		case "read":
 			return `Read ${shortPath(args?.path ?? args?.file_path, cwd)}`;
 		case "grep":
@@ -339,6 +344,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			}
 		}
 
+		const showThinking = getActiveThinkingMode() !== "off";
 		for (const entry of branch) {
 			if (entry.type !== "message") continue;
 			const msg = entry.message as any;
@@ -347,11 +353,22 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			for (const part of msg.content ?? []) {
 				if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
 					current = undefined;
+					continue;
+				}
+				if (showThinking && part.type === "thinking" && typeof part.thinking === "string" && part.thinking.trim()) {
+					current = undefined;
+					continue;
 				}
 				if (part.type !== "toolCall") continue;
 				const res = resultByCallId.get(part.id);
+				if (part.name === "todo" || part.name === "todo_write") {
+					if (res?.isError) current = undefined;
+					continue;
+				}
 				if (part.name === "edit" || part.name === "write") {
+					current = undefined;
 					recordMutation(part.id, part.name, part.arguments, cwd, res, Boolean(res?.isError), false);
+					continue;
 				}
 				if (KIND_OF[part.name]) {
 					const isErr = Boolean(res?.isError);
@@ -394,7 +411,14 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 	pi.on("message_end", async (event) => {
 		const msg = event.message as any;
-		if (msg.role === "assistant" && (msg.content ?? []).some((c: any) => c.type === "text" && c.text?.trim())) {
+		if (msg.role !== "assistant") return;
+		const showThinking = getActiveThinkingMode() !== "off";
+		const hasVisibleBreak = (msg.content ?? []).some(
+			(c: any) =>
+				(c.type === "text" && typeof c.text === "string" && c.text.trim()) ||
+				(showThinking && c.type === "thinking" && typeof c.thinking === "string" && c.thinking.trim()),
+		);
+		if (hasVisibleBreak) {
 			current = undefined;
 		}
 	});
@@ -407,6 +431,9 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			if (event.toolName === "update_topic" && recordCodemodeTopic(rootId, event.args)) {
 				refreshIds([rootId]);
 			}
+			return;
+		}
+		if (event.toolName === "todo" || event.toolName === "todo_write") {
 			return;
 		}
 		if (event.toolName === "edit" || event.toolName === "write") {

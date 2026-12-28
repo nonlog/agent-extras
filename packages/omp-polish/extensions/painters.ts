@@ -23,7 +23,7 @@ export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v7");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v8");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
 const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v1");
 const NOT_COMPACT_ACCESSOR = () => false;
@@ -84,7 +84,7 @@ const DIM_SGR = "\x1b[2m";
 const BOLD_ON = "\x1b[1m";
 const BOLD_OFF = "\x1b[22m";
 const FG_RESET = "\x1b[39m";
-const BG_RESET_RE = /\x1b\[(?:0|49)m/g;
+const BG_RESET_RE = /\x1b\[(?:0|49)?m/g;
 const ZONE_START = "\x1b]133;A\x07\x1b]133;B\x07";
 const ZONE_CLOSE = "\x1b]133;C\x07\x1b]133;D;0\x07";
 
@@ -120,7 +120,12 @@ function shortPathFrom(rawPath: unknown, cwd = process.cwd()): string {
 	return rel && !rel.startsWith("..") && !rel.startsWith("/") && !/^[A-Za-z]:/.test(rel) ? rel : p;
 }
 
-function fillBgRow(
+function outerMargin(width: number): { pad: string; innerWidth: number } {
+	if (width <= 4) return { pad: "", innerWidth: Math.max(1, width) };
+	return { pad: " ", innerWidth: width - 2 };
+}
+
+export function fillBgRow(
 	theme: any,
 	bgKey: string,
 	row: string,
@@ -132,7 +137,55 @@ function fillBgRow(
 	const open = sample.endsWith("\x1b[49m") ? sample.slice(0, -5) : sample;
 	if (!open) return visWidthFn(row) < width ? padToFn(row, width) : row;
 	const padded = visWidthFn(row) < width ? padToFn(row, width) : row;
-	return `${open}${padded.replace(BG_RESET_RE, `$&\${open}`.replace("\\$", "$"))}\x1b[49m`;
+	return `${open}${padded.replace(BG_RESET_RE, (m) => `${m}${open}`)}\x1b[49m`;
+}
+
+export function buildClaudeUserRows(
+	mdRows: readonly string[],
+	width: number,
+	theme: {
+		bg: (c: string, t: string) => string;
+		fg: (c: string, t: string) => string;
+		fgResolved?: (c: string, t: string) => string;
+	},
+	options: {
+		steered?: boolean;
+		reaction?: string;
+		padToFn?: (s: string, w: number) => string;
+		visWidthFn?: (s: string) => number;
+	} = {},
+): { rows: string[]; firstContentRow: number; cardWidth: number; outerPad: string } {
+	if (mdRows.length === 0 || width <= 0) {
+		return { rows: [], firstContentRow: 0, cardWidth: 0, outerPad: "" };
+	}
+	const visWidthFn = options.visWidthFn ?? ((s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length);
+	const padToFn = options.padToFn ?? ((s: string, w: number) => `${s}${" ".repeat(Math.max(0, w - visWidthFn(s)))}`);
+	const { pad: outerPad, innerWidth: cardWidth } = outerMargin(width);
+	const fgPrompt =
+		typeof theme.fgResolved === "function"
+			? theme.fgResolved("userMessageText", PROMPT_MARKER)
+			: theme.fg("userMessageText", PROMPT_MARKER);
+	const leadMarker = options.steered
+		? `${theme.fg("accent", "*")} `
+		: `${DIM_SGR}${fgPrompt}${BOLD_OFF} `;
+
+	const blankCardRow = `${outerPad}${fillBgRow(theme, "userMessageBg", "", cardWidth, padToFn, visWidthFn)}`;
+	const contentRows = mdRows.map((line, idx) => {
+		const prefix = idx === 0 ? leadMarker : "  ";
+		let composed = ` ${prefix}${line}`;
+		if (idx === 0 && options.reaction) {
+			const gap = Math.max(1, cardWidth - 1 - visWidthFn(composed) - visWidthFn(options.reaction));
+			composed = `${composed}${" ".repeat(gap)}${options.reaction}`;
+		}
+		return `${outerPad}${fillBgRow(theme, "userMessageBg", composed, cardWidth, padToFn, visWidthFn)}`;
+	});
+
+	return {
+		rows: [blankCardRow, ...contentRows, blankCardRow],
+		firstContentRow: 1,
+		cardWidth,
+		outerPad,
+	};
 }
 
 function extractHunksFromDiffChild(node: any): ExtractedDiff | undefined {
@@ -292,6 +345,7 @@ export function buildClaudeWelcomeRows(
 	cwd = process.cwd(),
 ): string[] {
 	if (width < 12) return [];
+	const { pad, innerWidth } = outerMargin(width);
 	const crab = CLAUDE_CRAB.map((row) => `${CORAL_SGR}${row}${FG_RESET}`);
 	const sep = theme.fg("muted", " · ");
 	const hints = [
@@ -306,7 +360,7 @@ export function buildClaudeWelcomeRows(
 		`${crab[1]} ${hints}`,
 		`${crab[2]} ${theme.fg("dim", cwd)}`,
 	];
-	return rows.map((line) => truncateFn(line, width));
+	return rows.map((line) => `${pad}${truncateFn(line, innerWidth)}`);
 }
 
 export function buildClaudeWorkingRow(
@@ -318,13 +372,14 @@ export function buildClaudeWorkingRow(
 	theme: { fg: (c: string, t: string) => string },
 	truncateFn: (s: string, w: number) => string,
 ): string {
+	const { pad, innerWidth } = outerMargin(width);
 	const styledSpinner = theme.fg("accent", spinnerGlyph);
 	const styledLabel = theme.fg("accent", labelText);
 	const statParts: string[] = [];
 	if (elapsedSecs !== undefined) statParts.push(`${Math.max(0, elapsedSecs)}s`);
 	if (outTokens > 0) statParts.push(`↓ ${formatTokensCompact(outTokens)} tokens`);
 	const stats = statParts.length > 0 ? ` ${theme.fg("dim", `(${statParts.join(" · ")})`)}` : "";
-	return truncateFn(`${styledSpinner} ${styledLabel}${stats}`, width);
+	return `${pad}${truncateFn(`${styledSpinner} ${styledLabel}${stats}`, innerWidth)}`;
 }
 
 const TODO_STRIKE_ON = "\x1b[9m";
@@ -386,6 +441,7 @@ export function buildClaudeTodoHudRows(
 		else openCount++;
 	}
 
+	const { pad, innerWidth } = outerMargin(width);
 	const dimBold = (n: number) => `${BOLD_ON}${theme.fg("dim", String(n))}${BOLD_OFF}`;
 	const dimTxt = (s: string) => theme.fg("dim", s);
 	const headerParts = [
@@ -397,7 +453,7 @@ export function buildClaudeTodoHudRows(
 		dimBold(openCount),
 		dimTxt(" open)"),
 	];
-	const rows: string[] = ["", `  ${headerParts.join("")}`];
+	const rows: string[] = ["", `${pad}  ${headerParts.join("")}`];
 
 	let shown = allTasks;
 	let hidden: any[] = [];
@@ -414,7 +470,7 @@ export function buildClaudeTodoHudRows(
 		hidden = allTasks.filter((t) => !keepSet.has(t));
 	}
 
-	const bodyRoom = Math.max(8, width - 4);
+	const bodyRoom = Math.max(8, innerWidth - 4);
 	for (const t of shown) {
 		const st = effectiveStatus(t);
 		const clean = replaceTabsFn(String(t.content).trim());
@@ -438,7 +494,7 @@ export function buildClaudeTodoHudRows(
 		const wrapped = wrapFn(clean, bodyRoom);
 		wrapped.forEach((seg, idx) => {
 			const suffix = idx === wrapped.length - 1 ? notes : "";
-			rows.push(idx === 0 ? `  ${icon} ${styleLine(seg)}${suffix}` : `    ${styleLine(seg)}${suffix}`);
+			rows.push(idx === 0 ? `${pad}  ${icon} ${styleLine(seg)}${suffix}` : `${pad}    ${styleLine(seg)}${suffix}`);
 		});
 	}
 
@@ -456,7 +512,7 @@ export function buildClaudeTodoHudRows(
 		if (hProg > 0) summaryBits.push(`${hProg} in progress`);
 		if (hOpen > 0) summaryBits.push(`${hOpen} pending`);
 		if (hDone > 0) summaryBits.push(`${hDone} completed`);
-		rows.push(`  ${theme.fg("dim", `… +${summaryBits.join(", ")}`)}`);
+		rows.push(`${pad}  ${theme.fg("dim", `… +${summaryBits.join(", ")}`)}`);
 	}
 
 	return rows;
@@ -614,12 +670,13 @@ export function buildClaudeSubagentsHudRows(
 		colorById.set(id, SUBAGENT_WORKER_RGBS[slot]!);
 	}
 
+	const { pad, innerWidth } = outerMargin(width);
 	const dim = (s: string) => theme.fg("dim", s);
 	const hubHint = options.hubKey?.trim() ? dim(` · ${options.hubKey.trim().toLowerCase()} to view`) : "";
-	const leaderRow = truncateFn(
+	const leaderRow = `${pad}${truncateFn(
 		`  ${dim("┌─ ")}${subagentRgbSpan(SUBAGENT_LEAD_RGB, "team-lead", true)}${dim(` · ${total} running`)}${hubHint}`,
-		width,
-	);
+		innerWidth,
+	)}`;
 
 	const rows: string[] = ["", leaderRow];
 	const hits: SubagentHudHit[] = [];
@@ -653,7 +710,7 @@ export function buildClaudeSubagentsHudRows(
 				const rawSummary = String(entry.description ?? entry.preview ?? "").replace(/\s+/g, " ").trim();
 				const waitTag = entry.waiting && !rawSummary ? dim(" (waiting)") : "";
 				const summary = rawSummary ? dim(`: ${rawSummary}`) : waitTag;
-				rows.push(truncateFn(`${lead}${handle}${typeTag}${modelTag}${summary}`, width));
+				rows.push(`${pad}${truncateFn(`${lead}${handle}${typeTag}${modelTag}${summary}`, innerWidth)}`);
 
 				if (preview && entry.call && typeof entry.call.tool === "string" && entry.call.tool.trim()) {
 					const call = entry.call;
@@ -673,21 +730,21 @@ export function buildClaudeSubagentsHudRows(
 						elapsedMs > SUBAGENT_CALL_ELAPSED_MIN_MS
 							? `${dim(" · ")}${theme.fg("warning", formatSubagentCallElapsed(elapsedMs))}`
 							: "";
-					const budget = Math.max(0, width - visWidthFn(callPrefix));
+					const budget = Math.max(0, innerWidth - visWidthFn(callPrefix));
 					const body = truncateFn(`${statusMark}${toolName}${detailText}${elapsedTag}`, budget);
-					rows.push(`${callPrefix}${body}`);
+					rows.push(`${pad}${callPrefix}${body}`);
 				}
 
 				hits.push({
 					row: topRow,
-					col: 0,
-					width,
+					col: pad.length,
+					width: innerWidth,
 					height: rows.length - topRow,
 					node: options.node,
 					act: `subagents.focus=${id}`,
 				});
 			} else {
-				rows.push(truncateFn(`${lead}${dim(`@${branch.label}`)}`, width));
+				rows.push(`${pad}${truncateFn(`${lead}${dim(`@${branch.label}`)}`, innerWidth)}`);
 			}
 
 			if (branch.children.length > 0) {
@@ -706,13 +763,13 @@ export function buildClaudeSubagentsHudRows(
 				: "… show less";
 		hits.push({
 			row: rows.length,
-			col: 0,
-			width,
+			col: pad.length,
+			width: innerWidth,
 			height: 1,
 			node: options.node,
 			act: "subagents.toggle",
 		});
-		rows.push(truncateFn(`  ${dim("└─ ")}${dim(label)}`, width));
+		rows.push(`${pad}${truncateFn(`  ${dim("└─ ")}${dim(label)}`, innerWidth)}`);
 	}
 
 	return { rows, hits, hasLiveTimer: treeState.live };
@@ -803,14 +860,32 @@ export async function installClaudePainters(): Promise<boolean> {
 				.join("");
 		};
 
+		const insetPaintedBlock = (fn: ((n: any, c: any) => any) | undefined, node: any, cx: any) => {
+			if (typeof fn !== "function") return EMPTY_BLOCK;
+			const { pad, innerWidth: railWidth } = outerMargin(cx.width);
+			if (!pad) return fn(node, cx);
+			const subCx = Object.create(cx, { width: { value: railWidth, enumerable: true } });
+			const base = fn(node, subCx);
+			if (!base?.rows || base.rows.length === 0) return base ?? EMPTY_BLOCK;
+			const shiftedHits = Array.isArray(base.hits)
+				? base.hits.map((h: any) => ({ ...h, col: (h.col ?? 0) + pad.length }))
+				: undefined;
+			return {
+				...base,
+				rows: base.rows.map((r: string) => (r ? `${pad}${r}` : r)),
+				...(shiftedHits ? { hits: shiftedHits } : {}),
+			};
+		};
+
 		const paintChildRows = (node: any, cx: any): string[] => {
 			const body = node?.children?.()?.[0];
 			const spans = body?.kind === "text" ? (body.props?.()?.spans ?? []) : [];
 			if (!Array.isArray(spans) || spans.length === 0) return [];
+			const { pad, innerWidth: railWidth } = outerMargin(cx.width);
 			const out: string[] = [];
 			let cur: any[] = [];
 			const flush = () => {
-				out.push(truncate(`  ${styledSpans(cx.theme, cur)}`, cx.width));
+				out.push(`${pad}${truncate(`  ${styledSpans(cx.theme, cur)}`, railWidth)}`);
 				cur = [];
 			};
 			for (const sp of spans) {
@@ -849,11 +924,12 @@ export async function installClaudePainters(): Promise<boolean> {
 		defineRolePainter("col", "omp.transcript", paintClaudeSpacedColumn);
 		defineRolePainter("col", "omp.activity", paintClaudeSpacedColumn);
 
-		// 0a-2. Background job / daemon status rows (`omp.status-block`) -> Flush column-0 `●` dot (removing OMP's 1-space indent)
+		// 0a-2. Background job / daemon status rows (`omp.status-block`) -> Aligned 1-col outer rail ` ●` dot
 		defineRolePainter("col", "omp.status-block", (node: any, cx: any) => {
 			if (cx.width <= 0) return EMPTY_BLOCK;
 			const statusList: readonly any[] = node?.props?.()?.term?.rows ?? [];
 			if (!Array.isArray(statusList) || statusList.length === 0) return EMPTY_BLOCK;
+			const { pad, innerWidth: railWidth } = outerMargin(cx.width);
 			const out: string[] = [];
 			for (const row of statusList) {
 				const parts = (row?.parts ?? []).flatMap((part: any) =>
@@ -863,9 +939,9 @@ export async function installClaudePainters(): Promise<boolean> {
 				const explicitIndent = typeof row?.indent === "number" && row.indent > 0 ? Math.max(2, row.indent - 1) : 0;
 				const lead = " ".repeat(explicitIndent);
 				const cont = " ".repeat(explicitIndent > 0 ? explicitIndent : 2);
-				const lines = wrap(replaceTabs(parts.join(" ")), Math.max(1, cx.width - Math.max(lead.length, cont.length)));
+				const lines = wrap(replaceTabs(parts.join(" ")), Math.max(1, railWidth - Math.max(lead.length, cont.length)));
 				lines.forEach((ln: string, idx: number) => {
-					out.push(`${idx === 0 ? lead : cont}${ln}`);
+					out.push(`${pad}${idx === 0 ? lead : cont}${ln}`);
 				});
 			}
 			return out.length > 0 ? { rows: out } : EMPTY_BLOCK;
@@ -921,12 +997,12 @@ export async function installClaudePainters(): Promise<boolean> {
 			});
 		}
 
-		// 2. User Prompt Bubble -> Single-band #373737 (#f0f0f0 light) with dim ❯ at column 0
+		// 2. User Prompt Bubble -> Padded #484c54 (#f0f0f0 light) card inset 1 col left/right with dim ❯
 		const origUser = safePainterFor({ kind: "card", props: () => ({ role: "omp.user" }) } as any);
 		defineRolePainter("card", "omp.user", (node: any, cx: any) => {
 			if (cx.width <= 0) return EMPTY_BLOCK;
 			const prompt = node?.children?.()?.find((c: any) => c.kind === "md");
-			if (!prompt) return typeof origUser === "function" ? origUser(node, cx) : EMPTY_BLOCK;
+			if (!prompt) return insetPaintedBlock(origUser, node, cx);
 			const pProps = prompt.props?.() ?? {};
 			const pTerm = pProps.term ?? {};
 			const uTerm = node?.props?.()?.term ?? {};
@@ -934,7 +1010,8 @@ export async function installClaudePainters(): Promise<boolean> {
 			if (!rawText.trim()) return EMPTY_BLOCK;
 
 			const theme = cx.theme;
-			const innerWidth = Math.max(1, cx.width - 3);
+			const { innerWidth: cardWidth } = outerMargin(cx.width);
+			const textWidth = Math.max(1, cardWidth - 4);
 			const textColorTheme = theme.has("userMessageText")
 				? theme
 				: Object.create(theme, {
@@ -947,7 +1024,7 @@ export async function installClaudePainters(): Promise<boolean> {
 						},
 				  });
 
-			const mdRows: readonly string[] = renderMarkdownFrame(rawText, innerWidth, {
+			const mdRows: readonly string[] = renderMarkdownFrame(rawText, textWidth, {
 				theme: textColorTheme,
 				paddingX: 0,
 				paddingY: 0,
@@ -956,24 +1033,19 @@ export async function installClaudePainters(): Promise<boolean> {
 			}).rows;
 			if (mdRows.length === 0) return EMPTY_BLOCK;
 
-			const leadMarker = uTerm.steered
-				? `${theme.fg("accent", "*")} `
-				: `${DIM_SGR}${ theme.fgResolved("userMessageText", PROMPT_MARKER) }${BOLD_OFF} `;
-			const rows: string[] = mdRows.map((line, idx) => {
-				const prefix = idx === 0 ? leadMarker : "  ";
-				let composed = `${prefix}${line}`;
-				if (idx === 0 && uTerm.reaction) {
-					const gap = Math.max(1, cx.width - 1 - visibleWidth(composed) - visibleWidth(uTerm.reaction));
-					composed = `${composed}${" ".repeat(gap)}${uTerm.reaction}`;
-				}
-				return fillBgRow(theme, "userMessageBg", composed, cx.width, padTo, visibleWidth);
+			const built = buildClaudeUserRows(mdRows, cx.width, theme, {
+				steered: Boolean(uTerm.steered),
+				reaction: uTerm.reaction ? String(uTerm.reaction) : undefined,
+				padToFn: padTo,
+				visWidthFn: visibleWidth,
 			});
+			if (built.rows.length === 0) return EMPTY_BLOCK;
+			if (cx.height === 1) return { rows: [built.rows[built.firstContentRow]!] };
 
-			if (cx.height === 1) return { rows: [rows[0]!] };
-
+			const rows = [...built.rows];
 			const strip = cx.images && node?.children?.()?.find((c: any) => roleOf(c) === "omp.user.images");
 			for (const image of strip ? strip.children() : []) {
-				rows.push("", ...cx.paint(image, cx.width).rows);
+				rows.push("", ...cx.paint(image, built.cardWidth).rows.map((r: string) => `${built.outerPad}${r}`));
 			}
 
 			return uTerm.zones
@@ -981,7 +1053,7 @@ export async function installClaudePainters(): Promise<boolean> {
 						rows,
 						historyMark: {
 							key: uTerm.zoneKey ?? node,
-							row: 0,
+							row: built.firstContentRow,
 							before: ZONE_START,
 							after: ZONE_CLOSE,
 						},
@@ -989,7 +1061,7 @@ export async function installClaudePainters(): Promise<boolean> {
 				: { rows };
 		});
 
-		// 3. Assistant Reply & Live-Scrolling Wrapped Thinking Preview
+		// 3. Assistant Reply & Live-Scrolling Wrapped Thinking Preview (1-col outer rail + 2-col ● hanging indent)
 		const origAssistant = safePainterFor({ kind: "col", props: () => ({ role: "omp.assistant" }) } as any);
 		const paintClaudeAssistant = (node: any, cx: any) => {
 			if (cx.width <= 0) return EMPTY_BLOCK;
@@ -1001,7 +1073,8 @@ export async function installClaudePainters(): Promise<boolean> {
 			let markedReplyDot = false;
 			let afterFigure = false;
 			let deferredAt = Number.POSITIVE_INFINITY;
-			const innerWidth = Math.max(1, cx.width - 2);
+			const { pad, innerWidth: railWidth } = outerMargin(cx.width);
+			const innerWidth = Math.max(1, railWidth - 2);
 			const thinkingMode = getActiveThinkingMode();
 
 			const pushStreamed = (frameRows: readonly string[], frameStable: number, streaming: boolean) => {
@@ -1039,7 +1112,7 @@ export async function installClaudePainters(): Promise<boolean> {
 						thoughtRows = nonBlank.slice(-limit);
 					}
 					if (thoughtRows.length > 0) {
-						const indented = thoughtRows.map((r: string) => `  ${r}`);
+						const indented = thoughtRows.map((r: string) => `${pad}  ${r}`);
 						pushStreamed(indented, collapsed ? 0 : frame.stable, bProps.stream === true);
 						rendered = true;
 						if (cTerm.spaceAfter) rows.push("");
@@ -1068,7 +1141,7 @@ export async function installClaudePainters(): Promise<boolean> {
 						for (const link of taken.links ?? []) {
 							hits.push({
 								row: rows.length + rowIdx,
-								col: link.start + 2,
+								col: link.start + 2 + pad.length,
 								width: link.end - link.start,
 								height: 1,
 								node: child,
@@ -1085,7 +1158,7 @@ export async function installClaudePainters(): Promise<boolean> {
 						stripEscapes,
 					);
 					if (marked) markedReplyDot = true;
-					pushStreamed(indented, frame.stable, cProps.stream === true);
+					pushStreamed(indented.map((r) => `${pad}${r}`), frame.stable, cProps.stream === true);
 					rendered = true;
 				} else if (role === "omp.turn.usage" && process.env.OMP_POLISH_TURN_USAGE !== "1") {
 					// Suppress noisy per-turn clock/usage footer just like Claude Code
@@ -1102,7 +1175,7 @@ export async function installClaudePainters(): Promise<boolean> {
 					const fig = cx.paint(child, innerWidth);
 					if (fig.rows.length > 0) {
 						if (rendered) rows.push("");
-						rows.push(...fig.rows.map((r: string) => `  ${r}`));
+						rows.push(...fig.rows.map((r: string) => `${pad}  ${r}`));
 						rendered = true;
 						afterFigure = true;
 					}
@@ -1110,25 +1183,25 @@ export async function installClaudePainters(): Promise<boolean> {
 					const msg = String(cTerm.preview ?? "Unknown error");
 					if (rows.length > 0) rows.push("");
 					const errLines = wrap(theme.fg("error", `Error: ${replaceTabs(msg).trim()}`), innerWidth);
-					rows.push(...errLines.map((r: string) => `  ${r}`));
+					rows.push(...errLines.map((r: string) => `${pad}  ${r}`));
 					rendered = true;
 				} else if (role === "omp.assistant.abort") {
 					const text = (cProps.spans ?? []).map((s: any) => s?.t ?? "").join("");
 					if (text) {
 						if (rows.length > 0) rows.push("");
-						rows.push(...wrap(theme.fg("error", text), innerWidth).map((r: string) => `  ${r}`));
+						rows.push(...wrap(theme.fg("error", text), innerWidth).map((r: string) => `${pad}  ${r}`));
 					}
 				} else if (role === "omp.assistant.recovered") {
 					const note = String(cTerm.note ?? "");
 					if (note) {
 						if (rows.length > 0) rows.push("");
-						rows.push(...wrap(theme.fg("dim", note), innerWidth).map((r: string) => `  ${r}`));
+						rows.push(...wrap(theme.fg("dim", note), innerWidth).map((r: string) => `${pad}  ${r}`));
 					}
 				} else if (typeof origAssistant === "function") {
 					// Fallback for rare sub-blocks (e.g. inline images, request lines, markers)
 					const painted = cx.paint(child, innerWidth);
 					if (painted.rows.length > 0) {
-						rows.push(...painted.rows.map((r: string) => `  ${r}`));
+						rows.push(...painted.rows.map((r: string) => `${pad}  ${r}`));
 						rendered = true;
 					}
 				}
@@ -1258,14 +1331,15 @@ export async function installClaudePainters(): Promise<boolean> {
 
 		const renderTopicBars = (topics: ReadonlyArray<{ title: string; summary: string }>, theme: any, width: number): string[] => {
 			const bar = theme.fg("accent", TOPIC_BAR);
-			const inner = Math.max(1, width - 2);
+			const { pad, innerWidth: railWidth } = outerMargin(width);
+			const inner = Math.max(1, railWidth - 2);
 			const out: string[] = [];
 			topics.forEach((item, idx) => {
 				if (idx > 0) out.push("");
 				const body = item.title && item.summary ? `${BOLD_ON}${item.title}${BOLD_OFF}: ${item.summary}` : (item.summary || item.title);
 				const wrapped = wrap(theme.fg("text", body), inner);
 				wrapped.forEach((ln: string, lineIdx: number) => {
-					out.push(lineIdx === 0 ? `${bar} ${ln}` : `  ${ln}`);
+					out.push(lineIdx === 0 ? `${pad}${bar} ${ln}` : `${pad}  ${ln}`);
 				});
 			});
 			return out;
@@ -1284,6 +1358,7 @@ export async function installClaudePainters(): Promise<boolean> {
 				const expanded = props.collapsed === undefined ? term.expanded === true : !props.collapsed;
 				const running = term.running === true || props.status === "running" || props.status === "pending";
 				const callId = String(node?.key?.() ?? "");
+				const { pad, innerWidth: railWidth } = outerMargin(cx.width);
 
 				// A. update_topic -> frameless Claude accent left rail `▎ <summary>` (never ● dot!)
 				if (props.name === "update_topic") {
@@ -1338,14 +1413,14 @@ export async function installClaudePainters(): Promise<boolean> {
 					const displayPath = (recorded?.shortPath && recorded.shortPath !== "?" ? recorded.shortPath : "") || (rawPath ? shortPathFrom(rawPath) : "");
 					const verb = props.name === "write" ? "Write" : "Update";
 					const dot = statusDot(theme, recorded?.isError ? "error" : props.status, running);
-					const head = truncate(
+					const head = `${pad}${truncate(
 						`${dot} ${theme.fg("toolTitle", `${BOLD_ON}${verb}${BOLD_OFF} ${displayPath}`)}`,
-						cx.width,
-					);
+						railWidth,
+					)}`;
 
 					if (props.status === "error" || recorded?.isError) {
 						const errMsg = recorded?.errorLine ?? "Tool failed";
-						return { rows: [head, truncate(theme.fg("error", `  ${RESULT_BRANCH} ${errMsg}`), cx.width)] };
+						return { rows: [head, `${pad}${truncate(theme.fg("error", `  ${RESULT_BRANCH} ${errMsg}`), railWidth)}`] };
 					}
 
 					const diff =
@@ -1361,7 +1436,7 @@ export async function installClaudePainters(): Promise<boolean> {
 							: props.name === "write"
 								? `  ${RESULT_BRANCH} Wrote file`
 								: `  ${RESULT_BRANCH} Updated file`;
-						return { rows: [head, truncate(theme.fg("dim", sub), cx.width)] };
+						return { rows: [head, `${pad}${truncate(theme.fg("dim", sub), railWidth)}`] };
 					}
 
 					const stats =
@@ -1376,7 +1451,7 @@ export async function installClaudePainters(): Promise<boolean> {
 						expanded ? undefined : DIFF_PREVIEW_LINES,
 					);
 					return {
-						rows: [head, truncate(theme.fg("dim", `  ${RESULT_BRANCH} ${stats}`), cx.width), ...diffRows],
+						rows: [head, `${pad}${truncate(theme.fg("dim", `  ${RESULT_BRANCH} ${stats}`), railWidth)}`, ...diffRows],
 					};
 				}
 
@@ -1392,9 +1467,9 @@ export async function installClaudePainters(): Promise<boolean> {
 						const childLines = Array.isArray(p.rows) && p.rows.length > 0
 							? p.rows
 									.filter((sp: any) => sp?.t !== "\n")
-									.map((sp: any) => truncate(`  ${styledSpans(theme, [sp])}`, cx.width))
+									.map((sp: any) => `${pad}${truncate(`  ${styledSpans(theme, [sp])}`, railWidth)}`)
 							: [];
-						return { rows: [truncate(`${dot} ${label}`, cx.width), ...childLines] };
+						return { rows: [`${pad}${truncate(`${dot} ${label}`, railWidth)}`, ...childLines] };
 					}
 					const count = Number(term.count ?? 0);
 					const tree = Array.isArray(term.tree) ? term.tree : [];
@@ -1409,20 +1484,20 @@ export async function installClaudePainters(): Promise<boolean> {
 						const p = shortPathFrom(single.path);
 						const tail = anyRun ? "" : theme.fg("dim", "  (ctrl+o expand)");
 						return {
-							rows: [truncate(`${dot} ${theme.fg("toolTitle", `Read ${p}`)}${tail}`, cx.width)],
+							rows: [`${pad}${truncate(`${dot} ${theme.fg("toolTitle", `Read ${p}`)}${tail}`, railWidth)}`],
 						};
 					}
 					if (anyRun) {
 						const active = [...tree].reverse().find((r: any) => r?.status === "running" || r?.status === "pending") ?? tree.at(-1);
-						const head = truncate(`${dot} ${theme.fg("toolTitle", `Reading ${count} files…`)}`, cx.width);
+						const head = `${pad}${truncate(`${dot} ${theme.fg("toolTitle", `Reading ${count} files…`)}`, railWidth)}`;
 						const sub = active?.path
-							? [truncate(theme.fg("dim", `  ${RESULT_BRANCH} Read ${shortPathFrom(active.path)}`), cx.width)]
+							? [`${pad}${truncate(theme.fg("dim", `  ${RESULT_BRANCH} Read ${shortPathFrom(active.path)}`), railWidth)}`]
 							: [];
 						return { rows: [head, ...sub] };
 					}
 					const label = count > 1 ? `Read ${count} files` : "Read";
 					return {
-						rows: [truncate(`${dot} ${theme.fg("toolTitle", label)}${theme.fg("dim", "  (ctrl+o expand)")}`, cx.width)],
+						rows: [`${pad}${truncate(`${dot} ${theme.fg("toolTitle", label)}${theme.fg("dim", "  (ctrl+o expand)")}`, railWidth)}`],
 					};
 				}
 
@@ -1439,14 +1514,14 @@ export async function installClaudePainters(): Promise<boolean> {
 					const nestedTopics = props.name === "codemode" && callId ? (topicMap?.get(callId) ?? []) : [];
 					const prefixRows =
 						nestedTopics.length > 0 ? [...renderTopicBars(nestedTopics, theme, cx.width), ""] : [];
-					const rows = [...prefixRows, truncate(`${dot} ${shown}`, cx.width)];
+					const rows = [...prefixRows, `${pad}${truncate(`${dot} ${shown}`, railWidth)}`];
 					if (withLabel) rows.push(...paintChildRows(node, cx));
 					return {
 						rows: cx.height === undefined ? rows : rows.slice(0, Math.max(0, cx.height)),
 					};
 				}
 
-				return typeof origToolBlock === "function" ? origToolBlock(node, cx) : EMPTY_BLOCK;
+				return insetPaintedBlock(origToolBlock, node, cx);
 			},
 			{ prefix: true },
 		);
@@ -1461,8 +1536,9 @@ export async function installClaudePainters(): Promise<boolean> {
 				const summary = props.term?.summary
 					? styledSpans(theme, props.term.summary)
 					: styledSpans(theme, props.target);
-				if (!summary && typeof origPres === "function") return origPres(node, cx);
+				if (!summary && typeof origPres === "function") return insetPaintedBlock(origPres, node, cx);
 				const isErr = props.status === "error" || (props.exit !== undefined && props.exit !== null && props.exit !== 0);
+				const { pad, innerWidth: railWidth } = outerMargin(cx.width);
 
 				const dot =
 					isErr
@@ -1470,7 +1546,7 @@ export async function installClaudePainters(): Promise<boolean> {
 						: props.name === "bash"
 							? theme.fg("bashMode", REPLY_MARKER)
 							: theme.fg("success", REPLY_MARKER);
-				const rows = [truncate(`${dot} ${summary}`, cx.width)];
+				const rows = [`${pad}${truncate(`${dot} ${summary}`, railWidth)}`];
 				if (props.preview !== "none") rows.push(...paintChildRows(node, cx));
 				return { rows: cx.height === undefined ? rows : rows.slice(0, Math.max(0, cx.height)) };
 			});

@@ -16,7 +16,7 @@
     "bashPink": "#fd5db1",
     "muted": "#767676",
     "subtle": "#888888",
-    "userBg": "#373737",
+    "userBg": "#484c54",
     "userFg": "#ffffff",
     "selectedBg": "#2b3a55"
   },
@@ -93,7 +93,7 @@
   "export": {
     "pageBg": "#1e1e1e",
     "cardBg": "#262626",
-    "infoBg": "#373737"
+    "infoBg": "#484c54"
   },
   "terminal": {
     "background": "#1e1e1e",

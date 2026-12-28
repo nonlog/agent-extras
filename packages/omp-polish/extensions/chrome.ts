@@ -212,12 +212,13 @@ function toolPhase(name: string, args: any): string {
 	}
 }
 
-function fullRule(cx: ComposerChromeContext): string {
-	// Use cx.border(...) so ! bash mode paints pink (#fd5db1) and normal mode paints #888888
-	return cx.border(cx.box.horizontal.repeat(cx.width));
+function insetRule(cx: ComposerChromeContext): string {
+	// 1-col left/right outer margin matching OMP's native cards (`Ask`) and transcript rail
+	if (cx.width <= 4) return cx.border(cx.box.horizontal.repeat(cx.width));
+	return ` ${cx.border(cx.box.horizontal.repeat(cx.width - 2))} `;
 }
 
-/** Claude Code-style composer shape: full-width top/bottom horizontal rules, ❯ prompt at col 0, no built-in status band. */
+/** Claude Code-style composer shape: 1-col inset horizontal rules, ❯ prompt at col 1, no built-in status band. */
 const polishComposerShape: ComposerShape & { readonly label: string } = {
 	id: "omp-polish",
 	label: "OMP Polish (Claude Code)",
@@ -225,11 +226,11 @@ const polishComposerShape: ComposerShape & { readonly label: string } = {
 	bottomBar: "none",
 	sideBorders: false,
 	gutter: "❯ ",
-	paddingX: 0,
+	paddingX: 1,
 	sideWidth: (paddingX) => paddingX,
-	top: fullRule,
-	row: (cx) => [cx.gutter + cx.text + cx.pad],
-	bottom: fullRule,
+	top: insetRule,
+	row: (cx) => [`${" ".repeat(cx.paddingX)}${cx.gutter}${cx.text}${cx.pad}${" ".repeat(cx.paddingX)}`],
+	bottom: insetRule,
 };
 
 /** Replace OMP's leading interrupt-key glyph (`⎋` / `Esc`) on a working row with a Claude Code spinner frame. */

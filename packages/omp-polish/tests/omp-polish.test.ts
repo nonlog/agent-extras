@@ -20,6 +20,7 @@ import {
 	SUBAGENT_LEAD_RGB,
 	buildClaudeSubagentsHudRows,
 	buildClaudeTodoHudRows,
+	buildClaudeUserRows,
 	buildClaudeWelcomeRows,
 	buildClaudeWorkingRow,
 	extractMutationDiffFromArgs,
@@ -136,7 +137,7 @@ describe("omp-polish themes", () => {
 			expect(raw.terminal.ansi.length).toBe(16);
 		}
 		const dark = JSON.parse(readFileSync(join(import.meta.dir, "..", "themes", "claude-code.json"), "utf8"));
-		expect(dark.vars.userBg).toBe("#373737");
+		expect(dark.vars.userBg).toBe("#484c54");
 		expect(dark.vars.userFg).toBe("#ffffff");
 		expect(dark.vars.bashPink).toBe("#fd5db1");
 		expect(dark.vars.defaultFg).toBe("");
@@ -176,18 +177,22 @@ describe("omp-polish tools & MCP formatting", () => {
 		await h.emit("agent_start", {}, ctx);
 		await h.emit("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git status" } }, ctx);
 		await h.emit("tool_execution_start", { toolCallId: "c2", toolName: "read", args: { path: "D:\\Workspace\\demo\\a.ts" } }, ctx);
+		await h.emit("tool_execution_start", { toolCallId: "t_hidden", toolName: "todo", args: { op: "done" } }, ctx);
+		await h.emit("tool_execution_start", { toolCallId: "c3", toolName: "eval", args: { code: "print(1 + 1)" } }, ctx);
 
 		const liveHead = h.present({ type: "toolCall", id: "c1", toolName: "bash", args: { command: "git status" }, isError: false, isPartial: true });
-		expect(spanText(liveHead.compact.label)).toContain("Running 1 shell command, reading 1 file…");
+		expect(spanText(liveHead.compact.label)).toContain("Running 1 shell command, reading 1 file, evaluating 1 script…");
 		expect(spanText(liveHead.compact.label)).toMatch(/· \d+s/);
-		expect(spanText(liveHead.compact.rows[0])).toContain("⎿ Read a.ts");
+		expect(spanText(liveHead.compact.rows[0])).toContain("⎿ eval print(1 + 1)");
 		expect(h.present({ type: "toolCall", id: "c2", toolName: "read", args: {}, isError: false, isPartial: true })).toBe("hidden");
+		expect(h.present({ type: "toolCall", id: "c3", toolName: "eval", args: {}, isError: false, isPartial: true })).toBe("hidden");
 
 		await h.emit("tool_execution_end", { toolCallId: "c1", toolName: "bash", isError: false, result: { content: [] } }, ctx);
 		await h.emit("tool_execution_end", { toolCallId: "c2", toolName: "read", isError: false, result: { content: [] } }, ctx);
+		await h.emit("tool_execution_end", { toolCallId: "c3", toolName: "eval", isError: false, result: { content: [] } }, ctx);
 
 		const doneHead = h.present({ type: "toolCall", id: "c1", toolName: "bash", args: { command: "git status" }, isError: false, isPartial: false });
-		expect(spanText(doneHead.compact.label)).toContain("Ran 1 shell command, read 1 file");
+		expect(spanText(doneHead.compact.label)).toContain("Ran 1 shell command, read 1 file, evaluated 1 script");
 		expect(refreshed.length).toBeGreaterThan(0);
 
 		await h.emit("session_shutdown", {}, ctx);
@@ -453,7 +458,22 @@ describe("omp-polish painters & chrome helpers", () => {
 		expect(indented.rows).toEqual(["● - item 1", "  - item 2"]);
 
 		const work = buildClaudeWorkingRow("✻", "Knocking…", 12, 1450, 100, mockTheme, (s) => s);
-		expect(work).toBe("✻ Knocking… (12s · ↓ 1.4k tokens)");
+		expect(work).toBe(" ✻ Knocking… (12s · ↓ 1.4k tokens)");
+
+		// Verify padded #484c54 user card with top/bottom filled rows, 1-col outer inset, and bare \x1b[m reset re-application
+		const userTheme = {
+			fg: (_c: string, t: string) => `\x1b[38;2;255;255;255m${t}\x1b[m`,
+			fgResolved: (_c: string, t: string) => `\x1b[38;2;255;255;255m${t}\x1b[m`,
+			bg: (_c: string, t: string) => `\x1b[48;2;72;76;84m${t}\x1b[49m`,
+		};
+		const userCard = buildClaudeUserRows(["\x1b[38;2;255;255;255m你好 Executor\x1b[m"], 40, userTheme);
+		expect(userCard.firstContentRow).toBe(1);
+		expect(userCard.cardWidth).toBe(38);
+		expect(userCard.rows.length).toBe(3); // 1 top fill row + 1 content row + 1 bottom fill row
+		expect(userCard.rows[0]).toBe(` \x1b[48;2;72;76;84m${" ".repeat(38)}\x1b[49m`);
+		expect(userCard.rows[2]).toBe(` \x1b[48;2;72;76;84m${" ".repeat(38)}\x1b[49m`);
+		expect(userCard.rows[1]?.startsWith(" \x1b[48;2;72;76;84m ")).toBe(true);
+		expect(userCard.rows[1]).toContain("\x1b[m\x1b[48;2;72;76;84m");
 
 		const row = " \x1b[38;2;154;154;162m ⎋\x1b[39m \x1b[38;2;217;119;87mSweeping…\x1b[39m";
 		expect(replaceWorkingLeadWithSpinner(row, "✻")).not.toContain("⎋");

@@ -459,7 +459,10 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 				watchTimer = setInterval(wakeIfChanged, 200);
 				(watchTimer as any).unref?.();
 				return {
-					render: (width: number) => renderLines(width),
+					render: (width: number) => {
+						if (width <= 6) return renderLines(width);
+						return renderLines(width - 2).map((line) => ` ${line}`);
+					},
 					dispose: () => {
 						if (activeHost === ui) {
 							activeHost = undefined;
