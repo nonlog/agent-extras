@@ -17,6 +17,7 @@ import {
 import ompPolishFooter from "../extensions/footer.ts";
 import {
 	FOOTER_WAKE_KEY,
+	buildClaudeTodoHudRows,
 	buildClaudeWelcomeRows,
 	buildClaudeWorkingRow,
 	extractMutationDiffFromArgs,
@@ -326,6 +327,37 @@ describe("omp-polish painters & chrome helpers", () => {
 
 		const row = " \x1b[38;2;154;154;162m ⎋\x1b[39m \x1b[38;2;217;119;87mSweeping…\x1b[39m";
 		expect(replaceWorkingLeadWithSpinner(row, "✻")).not.toContain("⎋");
+
+		const todoRows = buildClaudeTodoHudRows(
+			{
+				phases: [
+					{
+						tasks: [
+							{ content: "核对 Executor 自定义应用清单与源码", status: "completed" },
+							{ content: "派 worker 更新并验证 Conduit 新版图标", status: "in_progress" },
+							{ content: "逐个检查功能缺陷和优化点", status: "pending" },
+						],
+					},
+				],
+			},
+			false,
+			100,
+			mockTheme,
+			(s) => [s],
+		);
+		expect(todoRows[0]).toBe("");
+		expect(todoRows[1]).toContain("3");
+		expect(todoRows[1]).toContain("tasks (");
+		expect(todoRows[1]).toContain("1");
+		expect(todoRows[1]).toContain("in progress");
+		expect(todoRows[1]).not.toContain("TODO");
+		expect(todoRows[2]).toContain("✔");
+		expect(todoRows[2]).toContain("\x1b[9m核对 Executor 自定义应用清单与源码\x1b[29m");
+		expect(todoRows[3]).toContain("◼");
+		expect(todoRows[3]).toContain("\x1b[1m");
+		expect(todoRows[4]).toContain("◻");
+		expect(todoRows.join("\n")).not.toContain("├─");
+		expect(todoRows.join("\n")).not.toContain("└─");
 	});
 
 	test("registers omp-polish composer shape, spinner verbs, and footer widget", async () => {

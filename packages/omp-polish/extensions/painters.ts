@@ -23,7 +23,7 @@ export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v4");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v5");
 
 // Claude Code's 17x5 pixel mascot sampled into 2x2 quadrant blocks (matching pi-polish/header.ts)
 export const CLAUDE_CRAB = [" █▜███▜▌ ", "▀██████▛▘", " ▘▘   ▘▘ "] as const;
@@ -275,6 +275,141 @@ export function buildClaudeWorkingRow(
 	return truncateFn(`${styledSpinner} ${styledLabel}${stats}`, width);
 }
 
+const TODO_STRIKE_ON = "\x1b[9m";
+const TODO_STRIKE_OFF = "\x1b[29m";
+const TODO_COLLAPSED_LIMIT = 10;
+const TODO_SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+
+function formatTodoNoteSuperscript(theme: { fg: (c: string, t: string) => string }, count: number): string {
+	if (count <= 0) return "";
+	const digits = [...String(count)].map((d) => TODO_SUPERSCRIPT[Number(d)] ?? d).join("");
+	return theme.fg("dim", ` ⁺${digits}`);
+}
+
+/**
+ * Genuine Claude Code TaskList / Todo HUD layout (extracted from Claude Code cli.js `NF8` / `n6Y`):
+ * - No orange `TODO` header or `├─ / │ / └────` tree spine
+ * - Indented 2 columns (`marginLeft: 2`), preceded by 1 blank row (`marginTop: 1`)
+ * - Header: dim `<bold>N</bold> tasks (<bold>D</bold> done, [<bold>P</bold> in progress, ]<bold>O</bold> open)`
+ * - Items:
+ *   - completed: green `✔` + dim strikethrough subject
+ *   - abandoned: red `✘` + dim strikethrough subject
+ *   - in_progress (or matched by running subagent): coral `◼` + bold foreground subject (never all-orange)
+ *   - pending: `◻` + normal foreground subject
+ */
+export function buildClaudeTodoHudRows(
+	view: {
+		phases?: ReadonlyArray<{ tasks?: ReadonlyArray<any> }>;
+		matched?: (todo: any) => boolean;
+	},
+	expanded: boolean,
+	width: number,
+	theme: { fg: (c: string, t: string) => string },
+	wrapFn: (s: string, w: number) => string[],
+	replaceTabsFn: (s: string) => string = (s) => s.replace(/\t/g, "  "),
+): string[] {
+	if (width <= 4) return [];
+	const allTasks: any[] = [];
+	for (const phase of view?.phases ?? []) {
+		for (const t of phase?.tasks ?? []) {
+			if (t && typeof t.content === "string" && t.content.trim()) allTasks.push(t);
+		}
+	}
+	if (allTasks.length === 0) return [];
+
+	const effectiveStatus = (t: any): "completed" | "abandoned" | "in_progress" | "pending" => {
+		if (t.status === "completed") return "completed";
+		if (t.status === "abandoned") return "abandoned";
+		if (t.status === "in_progress" || (t.status === "pending" && view?.matched?.(t))) return "in_progress";
+		return "pending";
+	};
+
+	let doneCount = 0;
+	let inProgressCount = 0;
+	let openCount = 0;
+	for (const t of allTasks) {
+		const st = effectiveStatus(t);
+		if (st === "completed" || st === "abandoned") doneCount++;
+		else if (st === "in_progress") inProgressCount++;
+		else openCount++;
+	}
+
+	const dimBold = (n: number) => `${BOLD_ON}${theme.fg("dim", String(n))}${BOLD_OFF}`;
+	const dimTxt = (s: string) => theme.fg("dim", s);
+	const headerParts = [
+		dimBold(allTasks.length),
+		dimTxt(" tasks ("),
+		dimBold(doneCount),
+		dimTxt(" done, "),
+		...(inProgressCount > 0 ? [dimBold(inProgressCount), dimTxt(" in progress, ")] : []),
+		dimBold(openCount),
+		dimTxt(" open)"),
+	];
+	const rows: string[] = ["", `  ${headerParts.join("")}`];
+
+	let shown = allTasks;
+	let hidden: any[] = [];
+	if (!expanded && allTasks.length > TODO_COLLAPSED_LIMIT) {
+		const active = allTasks.filter((t) => effectiveStatus(t) === "in_progress");
+		const pending = allTasks.filter((t) => effectiveStatus(t) === "pending");
+		const closed = allTasks.filter((t) => {
+			const st = effectiveStatus(t);
+			return st === "completed" || st === "abandoned";
+		});
+		const ordered = [...closed.slice(-2), ...active, ...pending, ...closed.slice(0, -2)];
+		const keepSet = new Set(ordered.slice(0, TODO_COLLAPSED_LIMIT));
+		shown = allTasks.filter((t) => keepSet.has(t));
+		hidden = allTasks.filter((t) => !keepSet.has(t));
+	}
+
+	const bodyRoom = Math.max(8, width - 4);
+	for (const t of shown) {
+		const st = effectiveStatus(t);
+		const clean = replaceTabsFn(String(t.content).trim());
+		const notes = formatTodoNoteSuperscript(theme, Array.isArray(t.notes) ? t.notes.length : 0);
+		let icon: string;
+		let styleLine: (seg: string) => string;
+		if (st === "completed") {
+			icon = theme.fg("success", "✔");
+			styleLine = (seg) => theme.fg("dim", `${TODO_STRIKE_ON}${seg}${TODO_STRIKE_OFF}`);
+		} else if (st === "abandoned") {
+			icon = theme.fg("error", "✘");
+			styleLine = (seg) => theme.fg("dim", `${TODO_STRIKE_ON}${seg}${TODO_STRIKE_OFF}`);
+		} else if (st === "in_progress") {
+			icon = theme.fg("accent", "◼");
+			styleLine = (seg) => `${BOLD_ON}${theme.fg("text", seg)}${BOLD_OFF}`;
+		} else {
+			icon = theme.fg("text", "◻");
+			styleLine = (seg) => theme.fg("text", seg);
+		}
+
+		const wrapped = wrapFn(clean, bodyRoom);
+		wrapped.forEach((seg, idx) => {
+			const suffix = idx === wrapped.length - 1 ? notes : "";
+			rows.push(idx === 0 ? `  ${icon} ${styleLine(seg)}${suffix}` : `    ${styleLine(seg)}${suffix}`);
+		});
+	}
+
+	if (hidden.length > 0) {
+		let hProg = 0;
+		let hOpen = 0;
+		let hDone = 0;
+		for (const t of hidden) {
+			const st = effectiveStatus(t);
+			if (st === "in_progress") hProg++;
+			else if (st === "pending") hOpen++;
+			else hDone++;
+		}
+		const summaryBits: string[] = [];
+		if (hProg > 0) summaryBits.push(`${hProg} in progress`);
+		if (hOpen > 0) summaryBits.push(`${hOpen} pending`);
+		if (hDone > 0) summaryBits.push(`${hDone} completed`);
+		rows.push(`  ${theme.fg("dim", `… +${summaryBits.join(", ")}`)}`);
+	}
+
+	return rows;
+}
+
 export function indentAssistantProseRows(
 	rows: readonly string[],
 	markFirstRow: boolean,
@@ -359,6 +494,44 @@ export async function installClaudePainters(): Promise<boolean> {
 			flush();
 			return out;
 		};
+
+		// 0. Transcript & Tool-Activity Vertical Spacing -> Claude Code `marginTop: 1` (1 blank row between every non-empty block)
+		const paintPanelChildRows = (cx: any, child: any): readonly string[] => {
+			const cProps = child?.props?.() ?? {};
+			const bare = (child?.kind === "text" || child?.kind === "md") && cProps.role === undefined;
+			if (!bare) return cx.paint(child, cx.width)?.rows ?? [];
+			return (cx.paint(child, Math.max(1, cx.width - 2))?.rows ?? []).map((row: string) => ` ${row}`);
+		};
+		const trimBlankEdgeRows = (rows: readonly string[]): readonly string[] => {
+			let start = 0;
+			let end = rows.length;
+			while (start < end && stripEscapes(rows[start]!).trim() === "") start++;
+			while (end > start && stripEscapes(rows[end - 1]!).trim() === "") end--;
+			return rows.slice(start, end);
+		};
+		const paintClaudeSpacedColumn = (node: any, cx: any) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const rows: string[] = [];
+			for (const child of node?.children?.() ?? []) {
+				const block = trimBlankEdgeRows(paintPanelChildRows(cx, child));
+				if (block.length === 0) continue;
+				if (rows.length > 0) rows.push("");
+				rows.push(...block);
+			}
+			return rows.length > 0 ? { rows } : EMPTY_BLOCK;
+		};
+		defineRolePainter("col", "omp.transcript", paintClaudeSpacedColumn);
+		defineRolePainter("col", "omp.activity", paintClaudeSpacedColumn);
+
+		// 0b. Docked Todo HUD -> Genuine Claude Code flat checklist (`N tasks (...)` + `✔` / `◼` / `◻`, no `TODO` spine tree)
+		defineRolePainter("col", "omp.hud.todo", (node: any, cx: any) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const model = node?.props?.()?.term?.todo;
+			const view = model?.window?.();
+			if (!model || !view || model.compact?.()) return EMPTY_BLOCK;
+			const rows = buildClaudeTodoHudRows(view, Boolean(model.expanded?.()), cx.width, cx.theme, wrap, replaceTabs);
+			return rows.length > 0 ? { rows } : EMPTY_BLOCK;
+		});
 
 		// 1. Welcome Card -> Claude Code 3-line Coral Clawd Crab
 		if (process.env.OMP_POLISH_LOGO !== "omp") {
