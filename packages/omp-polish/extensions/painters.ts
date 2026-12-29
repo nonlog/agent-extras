@@ -17,16 +17,16 @@ export const CLAUDE_SPINNER_MS = 120;
 export const REPLY_MARKER = "●";
 export const PROMPT_MARKER = "❯";
 export const RESULT_BRANCH = "⎿";
-export const TOPIC_BAR = "▎";
+export const TOPIC_BAR = "▍";
 export const WORKING_STATE_KEY = Symbol.for("omp-polish.working.state");
 export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
 export const ACTIVE_SESSION_KEY = Symbol.for("omp-polish.active-session");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v9");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v10");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
-const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v2");
+const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v3");
 const NOT_COMPACT_ACCESSOR = () => false;
 
 /**
@@ -826,7 +826,16 @@ export async function installClaudePainters(): Promise<boolean> {
 					(globalThis as any)[ACTIVE_SESSION_KEY] = sess;
 				}
 			};
-			for (const methodName of ["init", "renderInitialMessages", "rebuildChatFromMessages"] as const) {
+			for (const methodName of [
+				"init",
+				"renderInitialMessages",
+				"rebuildChatFromMessages",
+				"presentToolCall",
+				"presentMessage",
+				"setWorkingMessage",
+				"syncComposerState",
+				"updateEditorBorderColor",
+			] as const) {
 				const origMethod = InteractiveMode.prototype[methodName];
 				if (typeof origMethod === "function") {
 					InteractiveMode.prototype[methodName] = function (...args: any[]) {
@@ -1348,15 +1357,19 @@ export async function installClaudePainters(): Promise<boolean> {
 
 		const renderTopicBars = (topics: ReadonlyArray<{ title: string; summary: string }>, theme: any, width: number): string[] => {
 			const bar = theme.fg("accent", TOPIC_BAR);
+			const calloutBg = theme?.dark === false ? "\x1b[48;2;242;242;245m" : "\x1b[48;2;46;50;58m";
 			const { pad, innerWidth: railWidth } = outerMargin(width);
-			const inner = Math.max(1, railWidth - 2);
+			const inner = Math.max(1, railWidth - 4);
 			const out: string[] = [];
 			topics.forEach((item, idx) => {
 				if (idx > 0) out.push("");
 				const body = item.title && item.summary ? `${BOLD_ON}${item.title}${BOLD_OFF}: ${item.summary}` : (item.summary || item.title);
 				const wrapped = wrap(theme.fg("text", body), inner);
 				wrapped.forEach((ln: string, lineIdx: number) => {
-					out.push(lineIdx === 0 ? `${pad}${bar} ${ln}` : `${pad}  ${ln}`);
+					const rawLine = lineIdx === 0 ? `${bar} ${ln} ` : `${bar} ${ln} `;
+					const padded = visibleWidth(rawLine) < railWidth ? padTo(rawLine, railWidth) : rawLine;
+					const painted = `${calloutBg}${padded.replace(BG_RESET_RE, (m: string) => `${m}${calloutBg}`)}\x1b[49m`;
+					out.push(`${pad}${painted}`);
 				});
 			});
 			return out;

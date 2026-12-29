@@ -196,6 +196,15 @@ describe("omp-polish tools & MCP formatting", () => {
 		expect(spanText(doneHead.compact.label)).toContain("Ran 1 shell command, read 1 file, evaluated 1 script");
 		expect(refreshed.length).toBeGreaterThan(0);
 
+		// Verify streaming parallel read calls fold immediately BEFORE tool_execution_start fires (prevents 5-line burst + inline viewport collapse gap)
+		await h.emit("agent_start", {}, ctx);
+		const stream1 = h.present({ type: "toolCall", id: "s1", toolName: "read", args: { path: "D:\\Workspace\\demo\\f1.ts" }, isError: false, isPartial: true });
+		const stream2 = h.present({ type: "toolCall", id: "s2", toolName: "read", args: { path: "D:\\Workspace\\demo\\f2.ts" }, isError: false, isPartial: true });
+		expect(stream2).toBe("hidden");
+		const stream1Updated = h.present({ type: "toolCall", id: "s1", toolName: "read", args: { path: "D:\\Workspace\\demo\\f1.ts" }, isError: false, isPartial: true });
+		expect(spanText(stream1Updated.compact.label)).toContain("Reading 2 files…");
+		expect(spanText(stream1Updated.compact.rows[0])).toContain("⎿ Read f2.ts");
+
 		await h.emit("session_shutdown", {}, ctx);
 	});
 

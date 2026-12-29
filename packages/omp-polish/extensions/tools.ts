@@ -299,7 +299,16 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		errorLine?: string,
 	): Group => {
 		const existing = groupOf.get(id);
-		if (existing) return existing;
+		if (existing) {
+			const member = existing.members.find((m) => m.id === id);
+			if (member) {
+				const nextLabel = toolLabel(toolName, args, cwd);
+				if (nextLabel && nextLabel !== `${toolName} ` && nextLabel !== "$ ") {
+					member.label = nextLabel;
+				}
+			}
+			return existing;
+		}
 		current ??= { members: [], startedAt: Date.now() };
 		current.members.push({
 			id,
@@ -532,7 +541,22 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 	};
 
 	const presentGrouped = (block: Extract<TranscriptBlock, { type: "toolCall" }>): TranscriptPresentation => {
-		const group = groupOf.get(block.id);
+		let group = groupOf.get(block.id);
+		if (!group && block.isPartial && KIND_OF[block.toolName]) {
+			group = assign(block.id, block.toolName, block.args, activeCtx?.cwd ?? process.cwd(), false, false);
+			if (group.members.length > 1) {
+				const headId = group.members[0]?.id;
+				if (headId && headId !== block.id) {
+					queueMicrotask(() => refreshIds([headId]));
+				}
+			}
+		} else if (group && block.isPartial) {
+			const member = group.members.find((m) => m.id === block.id);
+			if (member) {
+				const nextLabel = toolLabel(block.toolName, block.args, activeCtx?.cwd ?? process.cwd());
+				if (nextLabel) member.label = nextLabel;
+			}
+		}
 		if (!group) {
 			const singleLabel = toolLabel(block.toolName, block.args, activeCtx?.cwd ?? process.cwd());
 			const rows: TspSpan[][] = [];
