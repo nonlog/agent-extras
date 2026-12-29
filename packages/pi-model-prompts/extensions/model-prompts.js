@@ -66,13 +66,23 @@ export default function modelPrompts(pi) {
     const applyThinkingDefault = (ctx, isSwitch = false) => {
       const m = ctx?.model;
       if (!m || typeof pi.setThinkingLevel !== "function") return;
+      const modelDefault =
+        typeof m?.thinking?.defaultLevel === "string" && m.thinking.defaultLevel.trim()
+          ? m.thinking.defaultLevel.trim()
+          : undefined;
       const preferred =
+        modelDefault ??
         OMP_MODEL_THINKING_DEFAULTS[`${m.provider}/${m.id}`] ??
         OMP_MODEL_THINKING_DEFAULTS[m.id] ??
         (isSwitch ? resolveDefaultThinkingFallback() : undefined);
       if (preferred) {
+        const supported = Array.isArray(m?.thinking?.efforts) ? m.thinking.efforts : undefined;
+        const level =
+          supported && supported.length > 0 && !supported.includes(preferred)
+            ? (supported.includes("high") ? "high" : supported[0])
+            : preferred;
         try {
-          pi.setThinkingLevel(preferred);
+          pi.setThinkingLevel(level);
         } catch {}
       }
     };

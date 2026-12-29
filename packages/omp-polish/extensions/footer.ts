@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
-import { FOOTER_WAKE_KEY } from "./painters.js";
+import { ACTIVE_SESSION_KEY, FOOTER_WAKE_KEY } from "./painters.js";
 
 function visibleWidth(text: string): number {
 	if (typeof Bun !== "undefined" && typeof Bun.stringWidth === "function") {
@@ -95,6 +95,7 @@ const FALLBACK_BRAND: Brand = { prefix: "", icon: "\u{F09D1}", label: "", rgb: [
 const LEVEL_COLORS: Record<string, Rgb> = {
 	none: [107, 114, 128],
 	off: [107, 114, 128],
+	auto: [34, 211, 238],
 	dynamic: [34, 211, 238],
 	minimal: [56, 189, 248],
 	low: [74, 222, 128],
@@ -322,11 +323,27 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		}
 	};
 
+	const readThinkingDisplay = (model: any): { label: string; colorKey: string; sig: string } => {
+		if (!model?.reasoning) return { label: "", colorKey: "off", sig: "" };
+		const effective = String(pi.getThinkingLevel() ?? "off");
+		let configured: string | undefined;
+		try {
+			const sess = (globalThis as any)[ACTIVE_SESSION_KEY];
+			const raw = typeof sess?.configuredThinkingLevel === "function" ? sess.configuredThinkingLevel() : undefined;
+			if (typeof raw === "string" && raw) configured = raw;
+		} catch {}
+		if (configured === "auto") {
+			const label = effective && effective !== "off" && effective !== "auto" ? `auto (${effective})` : "auto";
+			return { label, colorKey: "auto", sig: `auto:${effective}` };
+		}
+		return { label: effective, colorKey: effective, sig: effective };
+	};
+
 	const computeSig = (ctx = activeCtx): string => {
 		if (!ctx) return "";
 		const m = ctx.model;
 		const key = m ? `${(m as any).provider ?? ""}/${m.id}` : "no-model";
-		const level = m?.reasoning ? (pi.getThinkingLevel() ?? "off") : "";
+		const level = readThinkingDisplay(m).sig;
 		const sName = pi.getSessionName() ?? "";
 		return `${key}|${level}|${sName}`;
 	};
@@ -383,13 +400,13 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		const SEP = `${fg(SEP_COLOR)} | ${RESET}`;
 		const SEP_WIDTH = 3;
 
-		const curLevel = model?.reasoning ? (pi.getThinkingLevel() ?? "off") : "";
+		const thinkingInfo = readThinkingDisplay(model);
 		lastRenderedSig = computeSig(ctx);
 		lastNotifiedSig = lastRenderedSig;
 		let modelText = `${fg(brand.rgb)}${brand.icon} ${displayName(id)}${RESET}`;
 		if (model?.reasoning) {
-			const levelColor = LEVEL_COLORS[curLevel] ?? LEVEL_COLORS.off;
-			modelText += ` ${fg(levelColor)}${THINKING} ${curLevel}${RESET}`;
+			const levelColor = LEVEL_COLORS[thinkingInfo.colorKey] ?? LEVEL_COLORS.off;
+			modelText += ` ${fg(levelColor)}${THINKING} ${thinkingInfo.label}${RESET}`;
 		}
 
 		const usage = ctx.getContextUsage?.();

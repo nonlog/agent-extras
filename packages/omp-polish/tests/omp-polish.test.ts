@@ -16,6 +16,7 @@ import {
 } from "../extensions/diff.ts";
 import ompPolishFooter from "../extensions/footer.ts";
 import {
+	ACTIVE_SESSION_KEY,
 	FOOTER_WAKE_KEY,
 	SUBAGENT_LEAD_RGB,
 	buildClaudeSubagentsHudRows,
@@ -648,6 +649,16 @@ describe("omp-polish painters & chrome helpers", () => {
 			expect(renderRequests).toBeGreaterThan(beforeSwitchRenders);
 			expect(view2.render(120)[0]).toContain("GPT");
 			expect(view2.render(120)[0]).toContain("Astra");
+			// Verify Shift+Tab into OMP's `auto` thinking mode displays `auto (high)` instead of misleadingly showing `high`
+			currentLevel = "high";
+			(globalThis as any)[ACTIVE_SESSION_KEY] = { configuredThinkingLevel: () => "auto" };
+			(globalThis as any)[FOOTER_WAKE_KEY]?.();
+			await new Promise((r) => queueMicrotask(() => r(undefined)));
+			const autoLine = view2.render(120)[0]!;
+			expect(autoLine).toContain("auto");
+			expect(autoLine).toContain("high");
+			delete (globalThis as any)[ACTIVE_SESSION_KEY];
+
 			view2.dispose();
 			await h.emit("session_shutdown", {}, ctx);
 		} finally {

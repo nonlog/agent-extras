@@ -23,9 +23,10 @@ export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v8");
+export const ACTIVE_SESSION_KEY = Symbol.for("omp-polish.active-session");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v9");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
-const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v1");
+const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v2");
 const NOT_COMPACT_ACCESSOR = () => false;
 
 /**
@@ -816,19 +817,35 @@ export async function installClaudePainters(): Promise<boolean> {
 			import("@oh-my-pi/pi-coding-agent").catch(() => undefined),
 		]);
 
-		// Patch InteractiveMode -> Shell.transcript so top-level consecutive compact tool calls get 1 blank row
+		// Patch InteractiveMode -> Shell.transcript spacing + capture live session for footer `auto` thinking display
 		const InteractiveMode = (caMod as any)?.InteractiveMode;
 		if (InteractiveMode?.prototype && !InteractiveMode.prototype[INTERACTIVE_MODE_PATCHED_KEY]) {
+			const captureSession = (inst: any) => {
+				const sess = inst?.viewSession ?? inst?.session;
+				if (sess && typeof sess === "object") {
+					(globalThis as any)[ACTIVE_SESSION_KEY] = sess;
+				}
+			};
 			for (const methodName of ["init", "renderInitialMessages", "rebuildChatFromMessages"] as const) {
 				const origMethod = InteractiveMode.prototype[methodName];
 				if (typeof origMethod === "function") {
 					InteractiveMode.prototype[methodName] = function (...args: any[]) {
 						try {
+							captureSession(this);
 							patchTranscriptInstanceForClaudeSpacing(this?.shell?.transcript, this?.shell?.host);
 						} catch {}
 						return origMethod.apply(this, args);
 					};
 				}
+			}
+			const origCycle = InteractiveMode.prototype.cycleThinkingLevel;
+			if (typeof origCycle === "function") {
+				InteractiveMode.prototype.cycleThinkingLevel = function (...args: any[]) {
+					try { captureSession(this); } catch {}
+					const ret = origCycle.apply(this, args);
+					try { (globalThis as any)[FOOTER_WAKE_KEY]?.(); } catch {}
+					return ret;
+				};
 			}
 			InteractiveMode.prototype[INTERACTIVE_MODE_PATCHED_KEY] = true;
 		}
