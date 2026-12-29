@@ -3,10 +3,11 @@ import { test } from "bun:test";
 const visibleWidth = (s) => Bun.stringWidth(s);
 import updateTopic from "../extensions/update-topic.ts";
 
-function register() {
+function register(isOmp = false) {
   let registered = null;
   const handlers = {};
   updateTopic({
+    ...(isOmp ? { pi: { getAgentDir: () => "/tmp/omp-agent" }, setLabel() {} } : {}),
     registerTool(def) { registered = def; },
     on(event, fn) { handlers[event] = fn; },
   });
@@ -66,4 +67,33 @@ test("nudges only after 6 consecutive silent tool rounds without update_topic", 
   handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "bash" }] } });
   const res = handlers.tool_result?.({ toolName: "bash", content: [{ type: "text", text: "ok" }] });
   assert.ok(res?.content?.some((p) => p.text?.includes("6 consecutive silent tool rounds")));
+});
+
+test("OMP host injects strict <progress_reporting> block and delivers nudges via post-turn additionalContext", async () => {
+  const { registered, handlers } = register(true);
+  assert.equal(registered.renderCall, undefined);
+  assert.equal(registered.renderResult, undefined);
+
+  const startRes = await handlers.before_agent_start?.({ systemPrompt: ["base prompt"] });
+  assert.equal(startRes?.systemPrompt?.length, 2);
+  assert.ok(startRes.systemPrompt[1].includes("<progress_reporting>"));
+  assert.ok(startRes.systemPrompt[1].includes("ZERO plain assistant text"));
+  assert.equal(await handlers.before_agent_start?.({ systemPrompt: startRes.systemPrompt }), undefined);
+
+  handlers.message_end?.({
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "找到线索了，继续读日志。" },
+        { type: "toolCall", name: "eval" },
+        { type: "toolCall", name: "read" },
+      ],
+    },
+  });
+  const tr1 = handlers.tool_result?.({ toolName: "eval", content: [{ type: "text", text: "eval-out" }] });
+  assert.equal(tr1?.content, undefined);
+  assert.ok(tr1?.additionalContext?.startsWith("<system-reminder>\n[RULE VIOLATION:"));
+  assert.ok(tr1?.additionalContext?.includes("ZERO plain text blocks"));
+  const tr2 = handlers.tool_result?.({ toolName: "read", content: [{ type: "text", text: "read-out" }] });
+  assert.equal(tr2, undefined);
 });

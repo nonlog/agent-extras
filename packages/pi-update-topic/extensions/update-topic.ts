@@ -84,13 +84,15 @@ const SILENT_NUDGE_TEXT =
 
 const PROSE_NUDGE_TEXT =
   "\n[RULE VIOLATION: You just emitted plain assistant text during a tool-calling turn. " +
-  "Do not output plain assistant text alongside tool calls. " +
-  "Send phase updates exclusively via update_topic({ summary: \"<1 sentence in user's language>\" }); " +
-  "on routine tool calls, emit zero plain text and reserve plain text strictly for the final answer.]"
+  "Do not output plain assistant text alongside tool calls—even if earlier turns in this conversation did. " +
+  "On your next tool-calling turn, emit ZERO plain text blocks: either call tools silently, or call update_topic({ summary: \"<1 sentence in user's language>\" }) in parallel with your tools. " +
+  "Reserve plain text strictly for the final answer when calling zero tools.]"
 
 const OMP_PROGRESS_GUIDELINE =
   "<progress_reporting>\n" +
-  "- Prefer calling update_topic({ summary }) as a direct top-level tool call (you may emit it in parallel alongside other tools in the same turn) on major phase shifts, and never emit plain assistant text during tool-calling turns.\n" +
+  "- **Tool-calling turns MUST contain ZERO plain assistant text.** Never narrate findings, hypotheses, or next steps as plain text alongside tool calls.\n" +
+  "- Whenever you want to share a phase update (root cause confirmed, starting edits, entering verification, or hitting a blocker; roughly every 4-6 tool turns), call `update_topic({ summary })` as a direct top-level tool call (you may emit it in parallel alongside `eval`, `bash`, `read`, or other tools) with ONE crisp sentence in the user's language.\n" +
+  "- On routine intermediate tool steps, emit tool calls silently with zero plain text; reserve plain assistant text strictly for the final answer (when calling zero tools) or direct user-facing questions.\n" +
   "</progress_reporting>"
 
 const TOPIC_PARAMETERS = {
@@ -124,7 +126,7 @@ export default function (pi: any) {
     promptSnippet:
       "ONLY allowed channel for intermediate progress ({summary}, 1 sentence in user's language on phase shifts; zero plain text in tool turns).",
     promptGuidelines: [
-      "Prefer calling update_topic({ summary }) as a direct top-level tool call (you may emit it in parallel alongside codemode or other tools in the same turn) on major phase shifts, and never emit plain assistant text during tool-calling turns.",
+      "Tool-calling turns MUST contain ZERO plain assistant text: call update_topic({ summary }) as a direct top-level tool call (in parallel alongside codemode or other tools) on major phase shifts, emit routine tool calls silently, and reserve plain text strictly for the final answer.",
     ],
     parameters: TOPIC_PARAMETERS as any,
     renderShell: "self",
@@ -232,6 +234,12 @@ export default function (pi: any) {
     const reminder = nudgeMode === "prose" ? PROSE_NUDGE_TEXT : SILENT_NUDGE_TEXT
     nudgeMode = null
     silentToolTurns = 0
+
+    if (isOmpHost) {
+      return {
+        additionalContext: `<system-reminder>\n${reminder.trim()}\n</system-reminder>`,
+      } as any
+    }
 
     const prevContent = Array.isArray(event?.content) ? event.content : []
     const nextContent = [...prevContent, { type: "text", text: reminder }]
