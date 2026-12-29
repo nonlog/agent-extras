@@ -24,7 +24,7 @@ export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics"
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
 export const ACTIVE_SESSION_KEY = Symbol.for("omp-polish.active-session");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v10");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v11");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
 const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v3");
 const NOT_COMPACT_ACCESSOR = () => false;
@@ -1116,11 +1116,14 @@ export async function installClaudePainters(): Promise<boolean> {
 				if (child.kind === "section" && role.startsWith("omp.thinking")) {
 					const body = child.children?.()?.find((c: any) => c.kind === "md");
 					if (!body) continue;
-					const collapsed = cProps.collapsed !== false;
-					if (collapsed && thinkingMode === "off") continue;
-
 					const bProps = body.props?.() ?? {};
 					const bTerm = bProps.term ?? {};
+					const isStreaming = bProps.stream === true;
+					// Keep live-streaming thinking in the rolling 1/3-line preview window so it never dumps 30 lines
+					// and then collapses (which also punches a blank void in OMP's inline viewport).
+					const collapsed = cProps.collapsed !== false || isStreaming;
+					if (collapsed && thinkingMode === "off") continue;
+
 					const rawThought = String(bTerm.source ?? bProps.text ?? "").trim();
 					if (!rawThought) continue;
 
