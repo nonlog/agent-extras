@@ -69,10 +69,13 @@ Edit the installed `~/.agent-hooks/windows-notify/notify-config.json` or the rep
   "maxMessageChars": 420,
   "maxCwdChars": 140,
   "suppressWhenWindowsTerminalForeground": false,
+  "onlyInWindowsTerminal": true,
   "showWorkingDirectory": true,
   "logFailures": true
 }
 ```
+
+When `onlyInWindowsTerminal` is `true` (default), notifications are only sent when running inside Windows Terminal (`WT_SESSION` is set and `TERM_PROGRAM` / other terminal session variables are unset), skipping terminals like Tern or Rex. Set `AI_CLI_NOTIFY_FORCE=1` to bypass this check for testing.
 
 Failures are best-effort logged to `%LOCALAPPDATA%\AgentHooks\windows-notify.log` and never fail an agent turn.
 

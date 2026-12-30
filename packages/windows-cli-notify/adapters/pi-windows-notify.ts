@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -40,10 +40,44 @@ function notifierScript(): string | undefined {
   return path.join(home, ".agent-hooks", "windows-notify", "shared", "notify.ps1");
 }
 
+function isWindowsTerminal(): boolean {
+  if (!process.env.WT_SESSION?.trim()) return false;
+  if (process.env.TERM_PROGRAM?.trim()) return false;
+  const otherVars = [
+    "REX_SESSION",
+    "TERN_SESSION",
+    "HERDR_SESSION",
+    "WEZTERM_EXECUTABLE",
+    "ALACRITTY_SOCKET",
+    "KITTY_WINDOW_ID",
+    "ConEmuPID",
+  ];
+  for (const name of otherVars) {
+    if (process.env[name]?.trim()) return false;
+  }
+  return true;
+}
+
+function shouldOnlyNotifyInWindowsTerminal(scriptPath: string): boolean {
+  const configPath = path.resolve(path.dirname(scriptPath), "..", "notify-config.json");
+  if (!existsSync(configPath)) return true;
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    if (typeof parsed?.onlyInWindowsTerminal === "boolean") {
+      return parsed.onlyInWindowsTerminal;
+    }
+  } catch {
+    // Invalid optional config must never break notifications.
+  }
+  return true;
+}
+
 async function notify(payload: Record<string, unknown>): Promise<void> {
   if (process.platform !== "win32") return;
   const script = notifierScript();
   if (!script) return;
+  const force = Boolean(payload.force) || process.env.AI_CLI_NOTIFY_FORCE === "1";
+  if (!force && shouldOnlyNotifyInWindowsTerminal(script) && !isWindowsTerminal()) return;
 
   const systemRoot = process.env.SystemRoot || process.env.WINDIR;
   const powershell = systemRoot

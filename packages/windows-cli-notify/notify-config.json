@@ -3,6 +3,7 @@
   "maxMessageChars": 420,
   "maxCwdChars": 140,
   "suppressWhenWindowsTerminalForeground": false,
+  "onlyInWindowsTerminal": true,
   "showWorkingDirectory": true,
   "logFailures": true
 }

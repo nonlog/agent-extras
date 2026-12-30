@@ -42,6 +42,7 @@ function Get-AgentNotifyConfig {
         maxMessageChars = 420
         maxCwdChars = 140
         suppressWhenWindowsTerminalForeground = $false
+        onlyInWindowsTerminal = $true
         showWorkingDirectory = $true
         logFailures = $true
     }
@@ -108,6 +109,16 @@ public static class AgentHooksForegroundWindow {
     }
 }
 
+function Test-AgentNotifyInWindowsTerminal {
+    if ([string]::IsNullOrWhiteSpace($env:WT_SESSION)) { return $false }
+    if (-not [string]::IsNullOrWhiteSpace($env:TERM_PROGRAM)) { return $false }
+    foreach ($otherVar in @('REX_SESSION', 'TERN_SESSION', 'HERDR_SESSION', 'WEZTERM_EXECUTABLE', 'ALACRITTY_SOCKET', 'KITTY_WINDOW_ID', 'ConEmuPID')) {
+        $val = [Environment]::GetEnvironmentVariable($otherVar)
+        if (-not [string]::IsNullOrWhiteSpace($val)) { return $false }
+    }
+    return $true
+}
+
 function Limit-AgentNotifyText {
     param(
         [AllowNull()] [string]$Text,
@@ -165,8 +176,16 @@ function Send-AgentNotification {
         if ($null -ne $Payload.PSObject.Properties['force']) { $force = [bool]$Payload.force }
         if ($env:AI_CLI_NOTIFY_FORCE -eq '1') { $force = $true }
 
-        $foreground = Get-AgentNotifyForegroundProcessName
-        $suppressed = (-not $force) -and [bool]$config.suppressWhenWindowsTerminalForeground -and ($foreground -in @('WindowsTerminal', 'wt'))
+        $inWindowsTerminal = Test-AgentNotifyInWindowsTerminal
+        $suppressedByTerminal = (-not $force) -and [bool]$config.onlyInWindowsTerminal -and (-not $inWindowsTerminal)
+
+        if ($suppressedByTerminal -and $env:AI_CLI_NOTIFY_DRY_RUN -ne '1') {
+            return $true
+        }
+
+        $foreground = if ($suppressedByTerminal) { '' } else { Get-AgentNotifyForegroundProcessName }
+        $suppressedByForeground = (-not $force) -and [bool]$config.suppressWhenWindowsTerminalForeground -and ($foreground -in @('WindowsTerminal', 'wt'))
+        $suppressed = $suppressedByTerminal -or $suppressedByForeground
 
         $snapshot = [pscustomobject]@{
             source = $source
@@ -174,6 +193,7 @@ function Send-AgentNotification {
             title = $title
             message = $message
             cwd = $cwd
+            inWindowsTerminal = $inWindowsTerminal
             foregroundProcess = $foreground
             suppressed = $suppressed
         }

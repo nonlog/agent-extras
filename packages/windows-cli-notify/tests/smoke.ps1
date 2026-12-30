@@ -163,6 +163,57 @@ try {
     $tsRunner = if (Get-Command node -ErrorAction SilentlyContinue) { 'node' } else { (Get-Command bun -ErrorAction Stop).Source }; & $tsRunner (Join-Path $PSScriptRoot 'pi-question-smoke.ts')
     if ($LASTEXITCODE -ne 0) { throw 'Pi question event smoke test failed.' }
 
+    # Windows Terminal-only gating checks (without AI_CLI_NOTIFY_FORCE)
+    $origForce = $env:AI_CLI_NOTIFY_FORCE
+    $origWt = $env:WT_SESSION
+    $origTermProgram = $env:TERM_PROGRAM
+    try {
+        Remove-Item Env:AI_CLI_NOTIFY_FORCE -ErrorAction SilentlyContinue
+        Remove-Item Env:WT_SESSION -ErrorAction SilentlyContinue
+        Remove-Item Env:TERM_PROGRAM -ErrorAction SilentlyContinue
+        Invoke-Hook 'shared\notify.ps1' ([ordered]@{
+            source = 'Pi'
+            event = 'complete'
+            title = 'Pi completed'
+            message = 'Outside WT should be suppressed'
+            cwd = 'C:\work'
+        })
+        $result = Read-Snapshot
+        if (-not $result.suppressed -or $result.inWindowsTerminal) {
+            throw 'Expected notification outside Windows Terminal to be suppressed.'
+        }
+
+        $env:WT_SESSION = 'test-wt-session-guid'
+        Invoke-Hook 'shared\notify.ps1' ([ordered]@{
+            source = 'Pi'
+            event = 'complete'
+            title = 'Pi completed'
+            message = 'Inside WT should notify'
+            cwd = 'C:\work'
+        })
+        $result = Read-Snapshot
+        if ($result.suppressed -or -not $result.inWindowsTerminal) {
+            throw 'Expected notification inside Windows Terminal to be allowed.'
+        }
+
+        $env:TERM_PROGRAM = 'tern'
+        Invoke-Hook 'shared\notify.ps1' ([ordered]@{
+            source = 'Pi'
+            event = 'complete'
+            title = 'Pi completed'
+            message = 'Inherited WT_SESSION in another terminal should be suppressed'
+            cwd = 'C:\work'
+        })
+        $result = Read-Snapshot
+        if (-not $result.suppressed -or $result.inWindowsTerminal) {
+            throw 'Expected inherited WT_SESSION with TERM_PROGRAM to be suppressed.'
+        }
+    } finally {
+        if ($null -ne $origForce) { $env:AI_CLI_NOTIFY_FORCE = $origForce } else { Remove-Item Env:AI_CLI_NOTIFY_FORCE -ErrorAction SilentlyContinue }
+        if ($null -ne $origWt) { $env:WT_SESSION = $origWt } else { Remove-Item Env:WT_SESSION -ErrorAction SilentlyContinue }
+        if ($null -ne $origTermProgram) { $env:TERM_PROGRAM = $origTermProgram } else { Remove-Item Env:TERM_PROGRAM -ErrorAction SilentlyContinue }
+    }
+
     Write-Host 'Windows notify completion, filtering, and attention smoke tests passed.'
 } finally {
     Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
