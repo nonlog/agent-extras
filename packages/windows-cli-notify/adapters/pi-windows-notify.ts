@@ -45,7 +45,11 @@ function isWindowsTerminal(): boolean {
   if (process.env.TERM_PROGRAM?.trim()) return false;
   const otherVars = [
     "REX_SESSION",
+    "REX_PANE",
     "TERN_SESSION",
+    "TERN_PANE",
+    "TERN_PANE_SOCKET",
+    "TERN_PANE_ID",
     "HERDR_SESSION",
     "WEZTERM_EXECUTABLE",
     "ALACRITTY_SOCKET",
@@ -58,18 +62,64 @@ function isWindowsTerminal(): boolean {
   return true;
 }
 
-function shouldOnlyNotifyInWindowsTerminal(scriptPath: string): boolean {
+type NotifyGateConfig = {
+  onlyInWindowsTerminal: boolean;
+  suppressInTerminals: string[];
+};
+
+function readNotifyGateConfig(scriptPath: string): NotifyGateConfig {
+  const defaults: NotifyGateConfig = {
+    onlyInWindowsTerminal: false,
+    suppressInTerminals: ["tern", "rex"],
+  };
   const configPath = path.resolve(path.dirname(scriptPath), "..", "notify-config.json");
-  if (!existsSync(configPath)) return true;
+  if (!existsSync(configPath)) return defaults;
   try {
     const parsed = JSON.parse(readFileSync(configPath, "utf8"));
     if (typeof parsed?.onlyInWindowsTerminal === "boolean") {
-      return parsed.onlyInWindowsTerminal;
+      defaults.onlyInWindowsTerminal = parsed.onlyInWindowsTerminal;
+    }
+    if (Array.isArray(parsed?.suppressInTerminals)) {
+      defaults.suppressInTerminals = parsed.suppressInTerminals
+        .map((v: unknown) => String(v ?? "").trim().toLowerCase())
+        .filter(Boolean);
     }
   } catch {
     // Invalid optional config must never break notifications.
   }
-  return true;
+  return defaults;
+}
+
+function isSuppressedByEnv(suppressTerminals: string[]): boolean {
+  const termProgram = (process.env.TERM_PROGRAM || "").trim().toLowerCase();
+  for (const t of suppressTerminals) {
+    if (termProgram && termProgram === t) return true;
+    if (t === "tern") {
+      if (
+        process.env.TERN_PANE?.trim() ||
+        process.env.TERN_PANE_SOCKET?.trim() ||
+        process.env.TERN_SESSION?.trim() ||
+        process.env.TERN_PANE_ID?.trim()
+      ) {
+        return true;
+      }
+    } else if (t === "rex") {
+      if (
+        process.env.REX_SESSION?.trim() ||
+        process.env.REX_PANE?.trim() ||
+        process.env.REX_PANE_ID?.trim() ||
+        process.env.REX_SOCKET?.trim() ||
+        process.env.REX_SERVER?.trim()
+      ) {
+        return true;
+      }
+    } else if (t === "herdr") {
+      if (process.env.HERDR_SESSION?.trim() || process.env.HERDR_PANE_ID?.trim()) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 async function notify(payload: Record<string, unknown>): Promise<void> {
@@ -77,7 +127,11 @@ async function notify(payload: Record<string, unknown>): Promise<void> {
   const script = notifierScript();
   if (!script) return;
   const force = Boolean(payload.force) || process.env.AI_CLI_NOTIFY_FORCE === "1";
-  if (!force && shouldOnlyNotifyInWindowsTerminal(script) && !isWindowsTerminal()) return;
+  if (!force) {
+    const gate = readNotifyGateConfig(script);
+    if (isSuppressedByEnv(gate.suppressInTerminals)) return;
+    if (gate.onlyInWindowsTerminal && !isWindowsTerminal()) return;
+  }
 
   const systemRoot = process.env.SystemRoot || process.env.WINDIR;
   const powershell = systemRoot

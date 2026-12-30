@@ -163,26 +163,33 @@ try {
     $tsRunner = if (Get-Command node -ErrorAction SilentlyContinue) { 'node' } else { (Get-Command bun -ErrorAction Stop).Source }; & $tsRunner (Join-Path $PSScriptRoot 'pi-question-smoke.ts')
     if ($LASTEXITCODE -ne 0) { throw 'Pi question event smoke test failed.' }
 
-    # Windows Terminal-only gating checks (without AI_CLI_NOTIFY_FORCE)
+    # Terminal suppression & headless/WT allowance checks (without AI_CLI_NOTIFY_FORCE)
     $origForce = $env:AI_CLI_NOTIFY_FORCE
     $origWt = $env:WT_SESSION
     $origTermProgram = $env:TERM_PROGRAM
+    $origTernPane = $env:TERN_PANE
+    $origRexSession = $env:REX_SESSION
     try {
         Remove-Item Env:AI_CLI_NOTIFY_FORCE -ErrorAction SilentlyContinue
         Remove-Item Env:WT_SESSION -ErrorAction SilentlyContinue
         Remove-Item Env:TERM_PROGRAM -ErrorAction SilentlyContinue
+        Remove-Item Env:TERN_PANE -ErrorAction SilentlyContinue
+        Remove-Item Env:REX_SESSION -ErrorAction SilentlyContinue
+
+        # 1. Headless / non-visible caller (e.g. Gemini Web / background invoke) should notify
         Invoke-Hook 'shared\notify.ps1' ([ordered]@{
             source = 'Pi'
             event = 'complete'
             title = 'Pi completed'
-            message = 'Outside WT should be suppressed'
+            message = 'Headless invocation should notify'
             cwd = 'C:\work'
         })
         $result = Read-Snapshot
-        if (-not $result.suppressed -or $result.inWindowsTerminal) {
-            throw 'Expected notification outside Windows Terminal to be suppressed.'
+        if ($result.suppressed -or $result.suppressedTerminal) {
+            throw 'Expected headless/non-visible invocation to be allowed.'
         }
 
+        # 2. Windows Terminal should notify
         $env:WT_SESSION = 'test-wt-session-guid'
         Invoke-Hook 'shared\notify.ps1' ([ordered]@{
             source = 'Pi'
@@ -196,22 +203,55 @@ try {
             throw 'Expected notification inside Windows Terminal to be allowed.'
         }
 
-        $env:TERM_PROGRAM = 'tern'
+        # 3. Tern should be suppressed (even if WT_SESSION was inherited)
+        $env:TERN_PANE = 'pane-1'
         Invoke-Hook 'shared\notify.ps1' ([ordered]@{
             source = 'Pi'
             event = 'complete'
             title = 'Pi completed'
-            message = 'Inherited WT_SESSION in another terminal should be suppressed'
+            message = 'Inside Tern should be suppressed'
             cwd = 'C:\work'
         })
         $result = Read-Snapshot
-        if (-not $result.suppressed -or $result.inWindowsTerminal) {
-            throw 'Expected inherited WT_SESSION with TERM_PROGRAM to be suppressed.'
+        if (-not $result.suppressed -or $result.suppressedTerminal -ne 'tern') {
+            throw 'Expected Tern session to be suppressed.'
+        }
+        Remove-Item Env:TERN_PANE -ErrorAction SilentlyContinue
+
+        # 4. Rex should be suppressed
+        $env:REX_SESSION = 'rex-1'
+        Invoke-Hook 'shared\notify.ps1' ([ordered]@{
+            source = 'Pi'
+            event = 'complete'
+            title = 'Pi completed'
+            message = 'Inside Rex should be suppressed'
+            cwd = 'C:\work'
+        })
+        $result = Read-Snapshot
+        if (-not $result.suppressed -or $result.suppressedTerminal -ne 'rex') {
+            throw 'Expected Rex session to be suppressed.'
+        }
+        Remove-Item Env:REX_SESSION -ErrorAction SilentlyContinue
+
+        # 5. Markdown stripping (removes **, *, `, links, headings while preserving snake_case)
+        Invoke-Hook 'shared\notify.ps1' ([ordered]@{
+            source = 'Pi'
+            event = 'complete'
+            title = 'Pi completed'
+            message = "### **完成**：已修复 ``foo_bar`` 和 [文档](https://example.com) 的 *斜体* 与 ~~旧文案~~"
+            cwd = 'C:\work'
+        })
+        $result = Read-Snapshot
+        $expectedPlain = '完成：已修复 foo_bar 和 文档 的 斜体 与 旧文案'
+        if ($result.message -ne $expectedPlain) {
+            throw "Markdown stripping mismatch. Expected: '$expectedPlain', got: '$($result.message)'"
         }
     } finally {
         if ($null -ne $origForce) { $env:AI_CLI_NOTIFY_FORCE = $origForce } else { Remove-Item Env:AI_CLI_NOTIFY_FORCE -ErrorAction SilentlyContinue }
         if ($null -ne $origWt) { $env:WT_SESSION = $origWt } else { Remove-Item Env:WT_SESSION -ErrorAction SilentlyContinue }
         if ($null -ne $origTermProgram) { $env:TERM_PROGRAM = $origTermProgram } else { Remove-Item Env:TERM_PROGRAM -ErrorAction SilentlyContinue }
+        if ($null -ne $origTernPane) { $env:TERN_PANE = $origTernPane } else { Remove-Item Env:TERN_PANE -ErrorAction SilentlyContinue }
+        if ($null -ne $origRexSession) { $env:REX_SESSION = $origRexSession } else { Remove-Item Env:REX_SESSION -ErrorAction SilentlyContinue }
     }
 
     Write-Host 'Windows notify completion, filtering, and attention smoke tests passed.'

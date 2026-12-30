@@ -3,7 +3,9 @@
   "maxMessageChars": 420,
   "maxCwdChars": 140,
   "suppressWhenWindowsTerminalForeground": false,
-  "onlyInWindowsTerminal": true,
+  "onlyInWindowsTerminal": false,
+  "suppressInTerminals": ["tern", "rex"],
+  "stripMarkdown": true,
   "showWorkingDirectory": true,
   "logFailures": true
 }

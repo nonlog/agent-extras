@@ -42,7 +42,9 @@ function Get-AgentNotifyConfig {
         maxMessageChars = 420
         maxCwdChars = 140
         suppressWhenWindowsTerminalForeground = $false
-        onlyInWindowsTerminal = $true
+        onlyInWindowsTerminal = $false
+        suppressInTerminals = @('tern', 'rex')
+        stripMarkdown = $true
         showWorkingDirectory = $true
         logFailures = $true
     }
@@ -112,11 +114,156 @@ public static class AgentHooksForegroundWindow {
 function Test-AgentNotifyInWindowsTerminal {
     if ([string]::IsNullOrWhiteSpace($env:WT_SESSION)) { return $false }
     if (-not [string]::IsNullOrWhiteSpace($env:TERM_PROGRAM)) { return $false }
-    foreach ($otherVar in @('REX_SESSION', 'TERN_SESSION', 'HERDR_SESSION', 'WEZTERM_EXECUTABLE', 'ALACRITTY_SOCKET', 'KITTY_WINDOW_ID', 'ConEmuPID')) {
+    foreach ($otherVar in @('REX_SESSION', 'REX_PANE', 'TERN_SESSION', 'TERN_PANE', 'TERN_PANE_SOCKET', 'TERN_PANE_ID', 'HERDR_SESSION', 'WEZTERM_EXECUTABLE', 'ALACRITTY_SOCKET', 'KITTY_WINDOW_ID', 'ConEmuPID')) {
         $val = [Environment]::GetEnvironmentVariable($otherVar)
         if (-not [string]::IsNullOrWhiteSpace($val)) { return $false }
     }
     return $true
+}
+
+function Get-AgentNotifyAncestorProcessNames {
+    try {
+        if (-not ('AgentHooksProcessTree' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class AgentHooksProcessTree {
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32 {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", EntryPoint = "Process32FirstW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+    [DllImport("kernel32.dll", EntryPoint = "Process32NextW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    public static string[] GetAncestors(uint startPid) {
+        var parents = new Dictionary<uint, uint>();
+        var names = new Dictionary<uint, string>();
+        IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == IntPtr.Zero || snap == INVALID_HANDLE_VALUE) return new string[0];
+        try {
+            var entry = new PROCESSENTRY32();
+            entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+            if (Process32First(snap, ref entry)) {
+                do {
+                    parents[entry.th32ProcessID] = entry.th32ParentProcessID;
+                    names[entry.th32ProcessID] = entry.szExeFile ?? "";
+                } while (Process32Next(snap, ref entry));
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+
+        var result = new List<string>();
+        var visited = new HashSet<uint>();
+        uint cur = startPid;
+        for (int depth = 0; depth < 32; depth++) {
+            uint parent;
+            if (!parents.TryGetValue(cur, out parent) || parent == 0 || !visited.Add(parent)) break;
+            string exe;
+            if (names.TryGetValue(parent, out exe) && !string.IsNullOrEmpty(exe)) {
+                if (exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+                    exe = exe.Substring(0, exe.Length - 4);
+                }
+                result.Add(exe.ToLowerInvariant());
+            }
+            cur = parent;
+        }
+        return result.ToArray();
+    }
+}
+'@
+        }
+        return @([AgentHooksProcessTree]::GetAncestors([uint32]$PID))
+    } catch {
+        return @()
+    }
+}
+
+function Get-AgentNotifySuppressedTerminal {
+    param([AllowNull()] $SuppressTerminals)
+
+    $targets = @($SuppressTerminals | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim().ToLowerInvariant() })
+    if ($targets.Count -eq 0) { return '' }
+
+    $termProgram = if ($null -ne $env:TERM_PROGRAM) { $env:TERM_PROGRAM.Trim().ToLowerInvariant() } else { '' }
+    foreach ($t in $targets) {
+        if ($termProgram -eq $t) { return $t }
+        if ($t -eq 'tern') {
+            foreach ($v in @('TERN_PANE', 'TERN_PANE_SOCKET', 'TERN_SESSION', 'TERN_PANE_ID')) {
+                if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($v))) { return 'tern' }
+            }
+        } elseif ($t -eq 'rex') {
+            foreach ($v in @('REX_SESSION', 'REX_PANE', 'REX_PANE_ID', 'REX_SOCKET', 'REX_SERVER')) {
+                if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($v))) { return 'rex' }
+            }
+        } elseif ($t -eq 'herdr') {
+            foreach ($v in @('HERDR_SESSION', 'HERDR_PANE_ID')) {
+                if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($v))) { return 'herdr' }
+            }
+        }
+    }
+
+    $ancestors = Get-AgentNotifyAncestorProcessNames
+    foreach ($t in $targets) {
+        $procNames = if ($t -eq 'rex') { @('rex', 'rexapp') } elseif ($t -eq 'herdr') { @('herdr', 'herdr-app') } else { @($t) }
+        foreach ($p in $procNames) {
+            if ($ancestors -contains $p) { return $t }
+        }
+    }
+    return ''
+}
+
+function Remove-AgentNotifyMarkdown {
+    param([AllowNull()] [string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $s = $Text -replace "`r`n", "`n" -replace "`r", "`n"
+    # Fenced code blocks: drop fence lines, keep inner content
+    $s = [regex]::Replace($s, '(?m)^[ \t]*```[^\n]*\n?', '')
+    # Images ![alt](url) -> alt, Links [label](url) -> label
+    $s = [regex]::Replace($s, '!\[([^\]]*)\]\([^)\r\n]+\)', '$1')
+    $s = [regex]::Replace($s, '\[([^\]]+)\]\([^)\r\n]+\)', '$1')
+    # Inline code `code` -> code
+    $s = [regex]::Replace($s, '`([^`\r\n]+)`', '$1')
+    # Bold + italic ***text*** -> text
+    $s = [regex]::Replace($s, '\*\*\*([^\*\r\n]+?)\*\*\*', '$1')
+    # Bold **text** and __text__ -> text
+    $s = [regex]::Replace($s, '\*\*([^\*\r\n]+?)\*\*', '$1')
+    $s = [regex]::Replace($s, '(?<!\w)__([^_\r\n]+?)__(?!\w)', '$1')
+    # Italic *text* and _text_ -> text (preserving snake_case identifiers)
+    $s = [regex]::Replace($s, '(?<!\*)\*([^\*\r\n]+?)\*(?!\*)', '$1')
+    $s = [regex]::Replace($s, '(?<!\w)_([^_\r\n]+?)_(?!\w)', '$1')
+    # Strikethrough ~~text~~ -> text
+    $s = [regex]::Replace($s, '~~([^~\r\n]+?)~~', '$1')
+    # ATX headings and blockquote markers at line start
+    $s = [regex]::Replace($s, '(?m)^[ \t]*#{1,6}[ \t]+', '')
+    $s = [regex]::Replace($s, '(?m)^[ \t]*>[ \t]?', '')
+    return $s
 }
 
 function Limit-AgentNotifyText {
@@ -168,7 +315,11 @@ function Send-AgentNotification {
             $suffix = if ($eventName -eq 'failed') { 'failed' } else { 'completed' }
             $title = "$source $suffix"
         }
-        $message = Limit-AgentNotifyText -Text ([string]$Payload.message) -MaxChars ([int]$config.maxMessageChars)
+        $rawMessage = [string]$Payload.message
+        if ([bool]$config.stripMarkdown) {
+            $rawMessage = Remove-AgentNotifyMarkdown -Text $rawMessage
+        }
+        $message = Limit-AgentNotifyText -Text $rawMessage -MaxChars ([int]$config.maxMessageChars)
         if ([string]::IsNullOrWhiteSpace($message)) { return $false }
         $cwd = Limit-AgentNotifyText -Text ([string]$Payload.cwd) -MaxChars ([int]$config.maxCwdChars)
 
@@ -177,7 +328,8 @@ function Send-AgentNotification {
         if ($env:AI_CLI_NOTIFY_FORCE -eq '1') { $force = $true }
 
         $inWindowsTerminal = Test-AgentNotifyInWindowsTerminal
-        $suppressedByTerminal = (-not $force) -and [bool]$config.onlyInWindowsTerminal -and (-not $inWindowsTerminal)
+        $suppressedTerminal = Get-AgentNotifySuppressedTerminal -SuppressTerminals $config.suppressInTerminals
+        $suppressedByTerminal = (-not $force) -and ((-not [string]::IsNullOrWhiteSpace($suppressedTerminal)) -or ([bool]$config.onlyInWindowsTerminal -and (-not $inWindowsTerminal)))
 
         if ($suppressedByTerminal -and $env:AI_CLI_NOTIFY_DRY_RUN -ne '1') {
             return $true
@@ -194,6 +346,7 @@ function Send-AgentNotification {
             message = $message
             cwd = $cwd
             inWindowsTerminal = $inWindowsTerminal
+            suppressedTerminal = $suppressedTerminal
             foregroundProcess = $foreground
             suppressed = $suppressed
         }

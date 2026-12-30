@@ -69,13 +69,15 @@ Edit the installed `~/.agent-hooks/windows-notify/notify-config.json` or the rep
   "maxMessageChars": 420,
   "maxCwdChars": 140,
   "suppressWhenWindowsTerminalForeground": false,
-  "onlyInWindowsTerminal": true,
+  "onlyInWindowsTerminal": false,
+  "suppressInTerminals": ["tern", "rex"],
+  "stripMarkdown": true,
   "showWorkingDirectory": true,
   "logFailures": true
 }
 ```
 
-When `onlyInWindowsTerminal` is `true` (default), notifications are only sent when running inside Windows Terminal (`WT_SESSION` is set and `TERM_PROGRAM` / other terminal session variables are unset), skipping terminals like Tern or Rex. Set `AI_CLI_NOTIFY_FORCE=1` to bypass this check for testing.
+By default, `suppressInTerminals` suppresses notifications when running inside Tern or Rex (detected via terminal environment variables and the Win32 ancestor process chain), while still allowing notifications in Windows Terminal and headless/non-visible invocations (such as background or remote callers). `stripMarkdown` strips raw Markdown tokens (`**`, `*`, `` ` ``, links, headings) before sending to Windows Toast XML, which only supports plain text. Set `AI_CLI_NOTIFY_FORCE=1` to bypass terminal suppression for testing.
 
 Failures are best-effort logged to `%LOCALAPPDATA%\AgentHooks\windows-notify.log` and never fail an agent turn.
 
