@@ -26,7 +26,7 @@ export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics"
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
 export const ACTIVE_SESSION_KEY = Symbol.for("omp-polish.active-session");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v12");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v13");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
 const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v3");
 const NOT_COMPACT_ACCESSOR = () => false;
@@ -126,6 +126,36 @@ function shortPathFrom(rawPath: unknown, cwd = process.cwd()): string {
 function outerMargin(width: number): { pad: string; innerWidth: number } {
 	if (width <= 4) return { pad: "", innerWidth: Math.max(1, width) };
 	return { pad: " ", innerWidth: width - 2 };
+}
+
+export function buildAssistantRequestRows(
+	term: { head?: ReadonlyArray<{ s?: string; t?: string }>; details?: ReadonlyArray<ReadonlyArray<{ s?: string; t?: string }>> } | undefined,
+	theme: { fg: (color: string, text: string) => string },
+	width: number,
+	options: {
+		wrapFn?: (text: string, w: number) => string[];
+		spinnerGlyph?: string;
+	} = {},
+): string[] {
+	const head = Array.isArray(term?.head) ? term.head : [];
+	if (head.length === 0 || width <= 0) return [];
+	const wrapFn = options.wrapFn ?? ((s: string) => s.split("\n"));
+	const { pad, innerWidth: railWidth } = outerMargin(width);
+	const innerWidth = Math.max(1, railWidth - 2);
+	const formatLine = (spans: ReadonlyArray<{ s?: string; t?: string }>) =>
+		spans.map((sp) => theme.fg(sp.s ?? "muted", String(sp.t ?? ""))).join("");
+	const glyph = options.spinnerGlyph ?? "◦";
+	const out: string[] = [];
+	for (const ln of wrapFn(`${theme.fg("accent", glyph)} ${formatLine(head)}`, innerWidth)) {
+		out.push(`${pad}  ${ln}`);
+	}
+	for (const detailLine of Array.isArray(term?.details) ? term.details : []) {
+		if (!Array.isArray(detailLine) || detailLine.length === 0) continue;
+		for (const ln of wrapFn(formatLine(detailLine), innerWidth)) {
+			out.push(`${pad}  ${ln}`);
+		}
+	}
+	return out;
 }
 
 export function buildClaudeTopicRows(
@@ -1260,6 +1290,13 @@ export async function installClaudePainters(): Promise<boolean> {
 					if (text) {
 						if (rows.length > 0) rows.push("");
 						rows.push(...wrap(theme.fg("error", text), innerWidth).map((r: string) => `${pad}  ${r}`));
+					}
+				} else if (role === "omp.assistant.request") {
+					const reqRows = buildAssistantRequestRows(cTerm, theme, cx.width, { wrapFn: wrap });
+					if (reqRows.length > 0) {
+						if (rows.length > 0) rows.push("");
+						rows.push(...reqRows);
+						rendered = true;
 					}
 				} else if (role === "omp.assistant.recovered") {
 					const note = String(cTerm.note ?? "");

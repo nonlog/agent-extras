@@ -20,6 +20,7 @@ import {
 	ACTIVE_SESSION_KEY,
 	FOOTER_WAKE_KEY,
 	SUBAGENT_LEAD_RGB,
+	buildAssistantRequestRows,
 	buildClaudeSubagentsHudRows,
 	buildClaudeTodoHudRows,
 	buildClaudeTopicRows,
@@ -206,6 +207,44 @@ describe("omp-polish tools & MCP formatting", () => {
 		const stream1Updated = h.present({ type: "toolCall", id: "s1", toolName: "read", args: { path: "D:\\Workspace\\demo\\f1.ts" }, isError: false, isPartial: true });
 		expect(spanText(stream1Updated.compact.label)).toContain("Reading 2 files…");
 		expect(spanText(stream1Updated.compact.rows[0])).toContain("⎿ Read f2.ts");
+
+		// Verify /resume rebuildFromBranch folds consecutive tool turns across hidden thinking blocks when hideThinkingBlock: true
+		h.pi.pi.settings = { get: (k: string) => (k === "hideThinkingBlock" ? true : undefined) };
+		const resumeCtx = {
+			cwd: "D:\\Workspace\\demo",
+			hasUI: true,
+			sessionManager: {
+				getBranch: () => [
+					{
+						type: "message",
+						message: {
+							role: "assistant",
+							content: [
+								{ type: "thinking", thinking: "Step 1 hidden thought" },
+								{ type: "toolCall", id: "r1", name: "bash", arguments: { command: "echo 1" } },
+							],
+						},
+					},
+					{ type: "message", message: { role: "toolResult", toolCallId: "r1", toolName: "bash", isError: false, content: [] } },
+					{
+						type: "message",
+						message: {
+							role: "assistant",
+							content: [
+								{ type: "thinking", thinking: "Step 2 hidden thought" },
+								{ type: "toolCall", id: "r2", name: "eval", arguments: { code: "1+1" } },
+							],
+						},
+					},
+					{ type: "message", message: { role: "toolResult", toolCallId: "r2", toolName: "eval", isError: false, content: [] } },
+				],
+			},
+			ui: { setToolsExpanded: () => {}, refreshTranscript: () => {}, notify: () => {} },
+		};
+		await h.emit("session_switch", { reason: "resume" }, resumeCtx);
+		const resumedHead = h.present({ type: "toolCall", id: "r1", toolName: "bash", args: { command: "echo 1" }, isError: false, isPartial: false });
+		expect(spanText(resumedHead.compact.label)).toContain("Ran 1 shell command, evaluated 1 script");
+		expect(h.present({ type: "toolCall", id: "r2", toolName: "eval", args: { code: "1+1" }, isError: false, isPartial: false })).toBe("hidden");
 
 		await h.emit("session_shutdown", {}, ctx);
 	});
@@ -646,6 +685,22 @@ describe("omp-polish painters & chrome helpers", () => {
 		);
 		expect(diffDarkRows[0]).toContain("\x1b[48;2;34;92;43m\x1b[38;2;236;240;245m");
 		expect(diffDarkRows[0]).toContain("\x1b[39m\x1b[38;2;236;240;245mconst ok = true;");
+
+		// Verify omp.assistant.request renders cleanly (zero lone `▸` when head is empty; proper status line when populated)
+		expect(buildAssistantRequestRows({ head: [] }, realisticDarkTheme, 80)).toEqual([]);
+		expect(buildAssistantRequestRows(undefined, realisticDarkTheme, 80)).toEqual([]);
+		const reqRows = buildAssistantRequestRows(
+			{
+				head: [{ s: "muted", t: "Waiting for first token · 1m40s" }],
+				details: [[{ s: "dim", t: "provider retry #1" }]],
+			},
+			realisticDarkTheme,
+			80,
+		);
+		expect(reqRows.length).toBe(2);
+		expect(reqRows[0]).toContain("Waiting for first token · 1m40s");
+		expect(reqRows[0]).not.toContain("▸");
+		expect(reqRows[1]).toContain("provider retry #1");
 	});
 
 	test("registers omp-polish composer shape, spinner verbs, and footer widget", async () => {

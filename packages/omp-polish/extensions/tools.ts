@@ -331,6 +331,17 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		current = undefined;
 	};
 
+	const isThinkingHidden = (): boolean => {
+		if (getActiveThinkingMode() === "off") return true;
+		const host = (pi as any)?.pi;
+		const settings = host?.settings;
+		try {
+			if (host?.cfgHideThinkingBlock?.get?.(settings) === true) return true;
+			if (typeof settings?.get === "function" && settings.get("hideThinkingBlock") === true) return true;
+		} catch {}
+		return false;
+	};
+
 	const rebuildFromBranch = (ctx: ExtensionContext) => {
 		reset();
 		activeCtx = ctx;
@@ -353,7 +364,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			}
 		}
 
-		const showThinking = getActiveThinkingMode() !== "off";
+		const showThinking = !isThinkingHidden();
 		for (const entry of branch) {
 			if (entry.type !== "message") continue;
 			const msg = entry.message as any;
@@ -421,7 +432,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 	pi.on("message_end", async (event) => {
 		const msg = event.message as any;
 		if (msg.role !== "assistant") return;
-		const showThinking = getActiveThinkingMode() !== "off";
+		const showThinking = !isThinkingHidden();
 		const hasVisibleBreak = (msg.content ?? []).some(
 			(c: any) =>
 				(c.type === "text" && typeof c.text === "string" && c.text.trim()) ||
