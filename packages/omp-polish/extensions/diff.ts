@@ -398,8 +398,8 @@ export function renderClaudeDiffRows(
 	}
 
 	const { baseFg, addedBg, removedBg, addedGutter, removedGutter } = palette;
-	const outerPad = width > 4 ? " " : "";
-	const inner = Math.max(10, width - (outerPad ? 2 : 0));
+	const outerPad = " ";
+	const inner = width - 2;
 	const out = shown.map((entry, idx) => {
 		const gutterText = `    ${entry.num} ${entry.sign === " " ? " " : entry.sign} `;
 		const gutter =

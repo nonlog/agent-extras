@@ -19,6 +19,7 @@ import ompPolishFooter from "../extensions/footer.ts";
 import {
 	ACTIVE_SESSION_KEY,
 	FOOTER_WAKE_KEY,
+	FILE_DIFF_STORE_KEY,
 	SUBAGENT_LEAD_RGB,
 	buildAssistantRequestRows,
 	buildClaudeSubagentsHudRows,
@@ -141,7 +142,7 @@ describe("omp-polish themes", () => {
 			expect(raw.terminal.ansi.length).toBe(16);
 		}
 		const dark = JSON.parse(readFileSync(join(import.meta.dir, "..", "themes", "claude-code.json"), "utf8"));
-		expect(dark.vars.userBg).toBe("#484c54");
+		expect(dark.vars.userBg).toBe("#373737");
 		expect(dark.vars.userFg).toBe("#ffffff");
 		expect(dark.vars.bashPink).toBe("#fd5db1");
 		expect(dark.vars.defaultFg).toBe("");
@@ -306,6 +307,38 @@ describe("omp-polish tools & MCP formatting", () => {
 
 		expect(h.present({ type: "toolCall", id: "t1", toolName: "todo", args: {}, isError: false, isPartial: false })).toBe("hidden");
 		expect(h.present({ type: "toolCall", id: "q1", toolName: "ask", args: {}, isError: false, isPartial: false })).toBeUndefined();
+		await h.emit("session_shutdown", {}, ctx);
+	});
+
+	test("keeps agent traffic out of file diffs and breaks tool groups across visible chat messages", async () => {
+		const h = createHarness();
+		ompPolishTools(h.pi);
+		const sent = { id: "send", toolName: "write", args: { path: "agent://123/Guide", content: "请确认\n第二行" } };
+		const call = (id: string) => ({ type: "toolCall", id, name: "read", arguments: { path: `${id}.ts` } });
+		const assistant = (part: object) => ({ type: "message", message: { role: "assistant", content: [part] } });
+		const incoming = { type: "custom_message", customType: "irc:incoming", display: true, content: "reply" };
+		const ctx = {
+			cwd: process.cwd(), hasUI: false,
+			sessionManager: { getBranch: () => [assistant(call("before")), incoming, assistant(call("after")),
+				assistant({ type: "toolCall", id: sent.id, name: sent.toolName, arguments: sent.args })] },
+		};
+		await h.emit("session_start", {}, ctx);
+		const diffs: Map<string, unknown> = Reflect.get(globalThis, FILE_DIFF_STORE_KEY);
+		expect(diffs.has(sent.id)).toBe(false);
+		const read = (id: string, path = `${id}.ts`) => ({ type: "toolCall", id, toolName: "read", args: { path } });
+		expect(spanText(h.present(read("after")).compact.label)).toContain("after.ts");
+		await h.emit("tool_execution_start", { ...sent, toolCallId: sent.id }, ctx);
+		expect(h.present({ type: "toolCall", ...sent, isPartial: true })).toBe("full");
+		const result = { details: { message: { receipts: [{ to: "Guide", outcome: "failed" }] } } };
+		await h.emit("tool_execution_end", { ...sent, toolCallId: sent.id, result, isError: true }, ctx);
+		expect(h.present({ type: "toolCall", ...sent, args: {}, result, isError: true })).toBe("full");
+		expect(diffs.has(sent.id)).toBe(false);
+		expect(h.present(read("peer", "agent://peers"))).toBe("full");
+		for (const path of ["proc://job/kill", "cfg://ui", "agent://all"]) {
+			expect(h.present({ type: "toolCall", ...sent, args: { file_path: path } })).toBe("full");
+		}
+		const file = h.present({ type: "toolCall", ...sent, args: { path: "agent.txt", content: "ordinary" } });
+		expect(spanText(file.compact.label)).toBe("Write(agent.txt)");
 		await h.emit("session_shutdown", {}, ctx);
 	});
 
@@ -502,7 +535,13 @@ describe("omp-polish painters & chrome helpers", () => {
 	test("paints Clawd crab welcome, 2-col ● assistant hanging indent, and working row with elapsed timer", () => {
 		const welcome = buildClaudeWelcomeRows("19.8.14", 100, mockTheme, (s) => s, "D:\\Workspace\\General");
 		expect(welcome.length).toBe(3);
-		expect(welcome[0]).toContain("█▜███▜▌");
+		expect(welcome[0]).toContain("▐▛███▛█");
+		const session = { model: { name: "Kimi K3.2 Flash" }, thinkingLevel: "high" };
+		const small = buildClaudeWelcomeRows("19.9.0", 26, mockTheme, (s) => s, "D:\\Workspace\\agent-extras", session);
+		expect(small[1]).toContain(session.model.name);
+		expect(small[2]).toContain("agent-extras");
+		const wide = buildClaudeWelcomeRows("19.9.0", 100, mockTheme, (s) => s, "D:\\Workspace", session);
+		expect(wide[1]).toContain("Kimi K3.2 Flash with high effort");
 		expect(welcome[0]).toContain("v19.8.14");
 
 		const indented = indentAssistantProseRows(["- item 1", "- item 2"], true, mockTheme, (s) => s);
@@ -511,20 +550,18 @@ describe("omp-polish painters & chrome helpers", () => {
 		const work = buildClaudeWorkingRow("✻", "Knocking…", 12, 1450, 100, mockTheme, (s) => s);
 		expect(work).toBe(" ✻ Knocking… (12s · ↓ 1.4k tokens)");
 
-		// Verify padded #484c54 user card with top/bottom filled rows, 1-col outer inset, and bare \x1b[m reset re-application
+		expect(buildClaudeWorkingRow("✻", "Working…", 125, 0, 80, mockTheme, (s) => s)).toContain("2m 5s");
 		const userTheme = {
-			fg: (_c: string, t: string) => `\x1b[38;2;255;255;255m${t}\x1b[m`,
-			fgResolved: (_c: string, t: string) => `\x1b[38;2;255;255;255m${t}\x1b[m`,
-			bg: (_c: string, t: string) => `\x1b[48;2;72;76;84m${t}\x1b[49m`,
+			...mockTheme,
+			bg: (_c: string, t: string) => `\x1b[48;2;55;55;55m${t}\x1b[49m`,
 		};
-		const userCard = buildClaudeUserRows(["\x1b[38;2;255;255;255m你好 Executor\x1b[m"], 40, userTheme);
-		expect(userCard.firstContentRow).toBe(1);
-		expect(userCard.cardWidth).toBe(38);
-		expect(userCard.rows.length).toBe(3); // 1 top fill row + 1 content row + 1 bottom fill row
-		expect(userCard.rows[0]).toBe(` \x1b[48;2;72;76;84m${" ".repeat(38)}\x1b[49m`);
-		expect(userCard.rows[2]).toBe(` \x1b[48;2;72;76;84m${" ".repeat(38)}\x1b[49m`);
-		expect(userCard.rows[1]?.startsWith(" \x1b[48;2;72;76;84m ")).toBe(true);
-		expect(userCard.rows[1]).toContain("\x1b[m\x1b[48;2;72;76;84m");
+		const userCard = buildClaudeUserRows(["你好 Executor\x1b[m", "continued"], 40, userTheme, { visWidthFn: Bun.stringWidth });
+		expect(userCard.firstContentRow).toBe(0);
+		expect(userCard.rows.map((row) => Bun.stripANSI(row).trimEnd())).toEqual([" ❯ 你好 Executor", "   continued"]);
+		expect(userCard.rows[0]).toContain("\x1b[m\x1b[48;2;55;55;55m");
+		expect(userCard.rows.map((row) => Bun.stringWidth(row))).toEqual([39, 39]);
+		const tight = buildClaudeUserRows(["1234"], 8, userTheme, { reaction: "ok" });
+		expect(Bun.stripANSI(tight.rows[0]!)).toBe(" ❯ 1234");
 
 		const row = " \x1b[38;2;154;154;162m ⎋\x1b[39m \x1b[38;2;217;119;87mSweeping…\x1b[39m";
 		expect(replaceWorkingLeadWithSpinner(row, "✻")).not.toContain("⎋");

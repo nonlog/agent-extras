@@ -266,7 +266,9 @@ function contextUsage(cw) {
     used = (cw.used_percentage / 100) * total;
   }
   if (used === null) used = num(cw.total_input_tokens);
-  if (used === null || used <= 0) return null;
+  // Claude reports zero input tokens before the first response. Keep the
+  // window visible so the status line doesn't change layout mid-turn.
+  if (used === null) return null;
   return { used, total };
 }
 
@@ -430,23 +432,25 @@ function render(j) {
   const cwdLabel = singleLine(cwd);
   const ctxSeg = contextSegment(j.context_window, 16);
   const row1 = [`${cwdPrefix}${cwdLabel}${RESET}`, modelSeg, ctxSeg].filter(Boolean).join(sep);
-  const title = singleLine(sessionTitle(j.transcript_path));
+  const title = singleLine(j.session_name || sessionTitle(j.transcript_path));
   const titleSeg = title ? fg(AGENT.color) + AGENT.glyph + ' ' + title + RESET : '';
   const gitSeg = gitSegment(cwd);
   const row2 = [titleSeg, gitSeg].filter(Boolean).join(sep);
 
   if (!width) return [row1, row2].filter(Boolean).join('\n');
 
-  let lines;
+  const lines = [];
   if (visibleWidth(row1) > width) {
     const displayCwd = truncatePath(cwdLabel, width - visibleWidth(cwdPrefix));
     const counts = contextSegment(j.context_window, 0);
-    const cells = Math.min(16, Math.max(0, width - visibleWidth(counts) - 3));
-    lines = [`${cwdPrefix}${displayCwd}${RESET}`, modelSeg,
-      contextSegment(j.context_window, cells), titleSeg, gitSeg];
+    const cells = Math.min(16, width - visibleWidth(counts) - 3);
+    lines.push(`${cwdPrefix}${displayCwd}${RESET}`, modelSeg,
+      cells >= 4 ? contextSegment(j.context_window, cells) : counts);
   } else {
-    lines = visibleWidth(row2) > width ? [row1, titleSeg, gitSeg] : [row1, row2];
+    lines.push(row1);
   }
+  if (visibleWidth(row2) <= width) lines.push(row2);
+  else lines.push(titleSeg, gitSeg);
   return lines.filter(Boolean).map((line) => fitLine(line, width)).join('\n');
 }
 

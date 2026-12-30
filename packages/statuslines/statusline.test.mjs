@@ -25,9 +25,9 @@ for (const agent of ['claude-code', 'droid']) {
     });
     const script = path.join(cwd, 'statusline.cjs');
     copyFileSync(fileURLToPath(new URL(`./${agent}/statusline.js`, import.meta.url)), script);
-    const render = (columns) => {
+    const render = (columns, payload = input) => {
       const run = spawnSync(process.execPath, [script], {
-        input, encoding: 'utf8', env: { ...process.env, COLUMNS: String(columns) },
+        input: payload, encoding: 'utf8', env: { ...process.env, COLUMNS: String(columns) },
       });
       assert.equal(run.status, 0, run.stderr);
       return stripVTControlCharacters(run.stdout).trim().split('\n');
@@ -47,5 +47,22 @@ for (const agent of ['claude-code', 'droid']) {
     const tiny = render(17);
     assert.match(tiny[2], /148k\/400k/u);
     assert.doesNotMatch(tiny[2], /\[/u);
+
+    if (agent === 'claude-code') {
+      const fresh = JSON.stringify({
+        ...JSON.parse(input), session_name: '新会话',
+        context_window: { context_window_size: 1_000_000, current_usage: null, used_percentage: null, total_input_tokens: 0 },
+      });
+      const narrow = render(50, fresh);
+      assert.equal(narrow.length, 4);
+      assert.ok(narrow[0].endsWith(path.basename(cwd)));
+      assert.match(narrow[1], /Fixture model.*high/u);
+      assert.match(narrow[2], /\[▒{16}\] 0\/1M/u);
+      assert.match(narrow[3], /新会话 \| .*mobile-test/u);
+      const desktop = render(240, fresh);
+      assert.equal(desktop.length, 2);
+      assert.match(desktop[0], /Fixture model.* \| .*0\/1M/u);
+      assert.equal(desktop[1], narrow[3]);
+    }
   });
 }

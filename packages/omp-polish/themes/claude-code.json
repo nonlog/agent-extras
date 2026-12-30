@@ -14,9 +14,9 @@
     "yellow": "#c98a18",
     "blue": "#3b82f6",
     "bashPink": "#fd5db1",
-    "muted": "#767676",
+    "muted": "#999999",
     "subtle": "#888888",
-    "userBg": "#484c54",
+    "userBg": "#373737",
     "userFg": "#ffffff",
     "selectedBg": "#2b3a55"
   },

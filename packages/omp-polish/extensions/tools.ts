@@ -1,9 +1,15 @@
 import { relative } from "node:path";
 import type { ExtensionAPI, ExtensionContext, TranscriptBlock, TranscriptPresentation } from "@oh-my-pi/pi-coding-agent";
 import type { TspSpan } from "@oh-my-pi/pi-wire";
-import { extractMutationDiffFromArgs,
-	extractMutationPathFromArgs, CODEMODE_TOPICS_KEY,
-	TOPIC_ENTRIES_KEY, FILE_DIFF_STORE_KEY, type RecordedFileMutation } from "./painters.js";
+import {
+	CODEMODE_TOPICS_KEY,
+	extractMutationDiffFromArgs,
+	extractMutationPathFromArgs,
+	FILE_DIFF_STORE_KEY,
+	isControlWrite,
+	type RecordedFileMutation,
+	TOPIC_ENTRIES_KEY,
+} from "./painters.js";
 import { getActiveThinkingMode } from "./thinking.js";
 
 const FILE_TOOL_GUIDELINES_MARKER = "<!-- omp-polish:file-tool-guidelines -->";
@@ -64,6 +70,12 @@ interface Member {
 interface Group {
 	members: Member[];
 	startedAt: number;
+}
+
+function isAgentRead(name: string, args: unknown): boolean {
+	if (name !== "read" || !args || typeof args !== "object") return false;
+	const path = "path" in args ? args.path : "file_path" in args ? args.file_path : undefined;
+	return typeof path === "string" && /^agent:\/\//i.test(path);
 }
 
 function shortPath(filePath: unknown, cwd: string): string {
@@ -260,6 +272,10 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 		isPartial?: boolean,
 	) => {
 		if (!id) return;
+		if (toolName === "write" && isControlWrite(args, result?.details)) {
+			fileDiffs.delete(id);
+			return;
+		}
 		const prev = fileDiffs.get(id);
 		const extractedPath = extractMutationPathFromArgs(args, result?.details);
 		const rawPath = extractedPath || (prev?.path && prev.path !== "?" ? prev.path : "?");
@@ -366,9 +382,10 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 		const showThinking = !isThinkingHidden();
 		for (const entry of branch) {
+			if (entry.type === "custom_message" && entry.display) current = undefined;
 			if (entry.type !== "message") continue;
 			const msg = entry.message as any;
-			if (msg.role === "user") current = undefined;
+			if (msg.role === "user" || (msg.role === "custom" && msg.display)) current = undefined;
 			if (msg.role !== "assistant") continue;
 			for (const part of msg.content ?? []) {
 				if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
@@ -390,7 +407,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 					recordMutation(part.id, part.name, part.arguments, cwd, res, Boolean(res?.isError), false);
 					continue;
 				}
-				if (KIND_OF[part.name]) {
+				if (KIND_OF[part.name] && !isAgentRead(part.name, part.arguments)) {
 					const isErr = Boolean(res?.isError);
 					const errLine = isErr ? firstErrorLine(res) : undefined;
 					assign(part.id, part.name, part.arguments, cwd, true, isErr, errLine);
@@ -431,6 +448,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 
 	pi.on("message_end", async (event) => {
 		const msg = event.message as any;
+		if (msg.role === "custom" && msg.display) current = undefined;
 		if (msg.role !== "assistant") return;
 		const showThinking = !isThinkingHidden();
 		const hasVisibleBreak = (msg.content ?? []).some(
@@ -462,7 +480,7 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 			refreshIds([event.toolCallId]);
 			return;
 		}
-		if (!KIND_OF[event.toolName]) {
+		if (!KIND_OF[event.toolName] || isAgentRead(event.toolName, event.args)) {
 			current = undefined;
 			return;
 		}
@@ -484,10 +502,6 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 				event.isError,
 				false,
 			);
-			if (prev?.diff && !fileDiffs.get(event.toolCallId)?.diff) {
-				const cur = fileDiffs.get(event.toolCallId)!;
-				cur.diff = prev.diff;
-			}
 			refreshIds([event.toolCallId]);
 			return;
 		}
@@ -857,6 +871,8 @@ export default function ompPolishTools(pi: ExtensionAPI) {
 	pi.registerTranscriptPresenter((block: TranscriptBlock): TranscriptPresentation => {
 		if (block.type !== "toolCall") return undefined;
 		if (INTERACTIVE_NATIVE_TOOLS.has(block.toolName)) return undefined;
+		if (isAgentRead(block.toolName, block.args) ||
+			(block.toolName === "write" && isControlWrite(block.args, block.result?.details))) return "full";
 		if (KIND_OF[block.toolName]) return presentGrouped(block);
 		if (block.toolName === "todo" || block.toolName === "todo_write") {
 			return block.isError ? presentGeneric(block) : "hidden";

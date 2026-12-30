@@ -1,6 +1,6 @@
 {
   "name": "omp-polish",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "license": "MIT",
   "author": "nonlog (adapted from pi-polish by Thomas van Dongen)",
   "type": "module",
@@ -15,7 +15,7 @@
     "README.md",
     "LICENSE"
   ],
-  "description": "Authentic Claude Code TUI for Oh My Pi (omp): Clawd crab header, #484c54 padded ❯ user card, 2-col ● assistant replies, live-scrolling thinking preview & echo deduplication, Shiki word-diff edit/write bands, compact ● + ⎿ tool grouping, coral starburst working timer, and 2-line OminiSymbols footer",
+  "description": "Claude Code terminal styling for Oh My Pi: model and effort header, single-band prompts, compact commands, persistent agent messages, Shiki word diffs, live thinking previews and a responsive OminiSymbols footer",
   "keywords": [
     "omp-package",
     "omp",

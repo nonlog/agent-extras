@@ -1,4 +1,6 @@
 import { relative } from "node:path";
+import type { InteractiveMode } from "@oh-my-pi/pi-coding-agent";
+import type { Painter } from "@oh-my-pi/pi-tui/term/paint";
 import {
 	buildDiffFromBeforeAfter,
 	buildWriteDiff,
@@ -30,6 +32,30 @@ const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v13");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
 const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v3");
 const NOT_COMPACT_ACCESSOR = () => false;
+const boundControllers = new WeakSet<object>();
+
+// OMP's live irc_message handler retracts cards after 10s or four messages.
+// The regular custom-message handler uses the same signature set and ordering,
+// but leaves the block in history. Only reroute the display event, never the bus.
+function keepAgentMessages(controller: InteractiveMode["eventController"]): void {
+	if (typeof controller?.handleEvent !== "function" || boundControllers.has(controller)) return;
+	const handle = controller.handleEvent;
+	controller.handleEvent = function (event) {
+		if (event.type === "irc_message" && event.message.display && event.message.role === "custom") {
+			return handle.call(this, { type: "message_start", message: event.message });
+		}
+		return handle.call(this, event);
+	};
+	boundControllers.add(controller);
+}
+
+export function isControlWrite(args: unknown, details?: unknown): boolean {
+	if (details && typeof details === "object" &&
+		(("touchesNoFiles" in details && details.touchesNoFiles) || "message" in details || "proc" in details || "cfg" in details)) return true;
+	if (!args || typeof args !== "object") return false;
+	const path = "file_path" in args && typeof args.file_path === "string" ? args.file_path : "path" in args ? args.path : undefined;
+	return typeof path === "string" && /^(?:agent|proc|cfg):\/\//i.test(path);
+}
 
 /**
  * Strip `options.compact` on OMP's main `Shell.transcript` (`Transcript.prototype.append` / `insertBefore`)
@@ -80,10 +106,8 @@ export function patchTranscriptInstanceForClaudeSpacing(transcript: any, host?: 
 	return true;
 }
 
-// Claude Code's 17x5 pixel mascot sampled into 2x2 quadrant blocks (matching pi-polish/header.ts)
-export const CLAUDE_CRAB = [" █▜███▜▌ ", "▀██████▛▘", " ▘▘   ▘▘ "] as const;
+export const CLAUDE_CRAB = [" ▐▛███▛█ ", "▝▜██████▀", " ▝▝   ▝▝ "] as const;
 const CORAL_SGR = "\x1b[38;2;215;119;87m";
-const DIM_SGR = "\x1b[2m";
 const BOLD_ON = "\x1b[1m";
 const BOLD_OFF = "\x1b[22m";
 const FG_RESET = "\x1b[39m";
@@ -233,28 +257,19 @@ export function buildClaudeUserRows(
 	const visWidthFn = options.visWidthFn ?? ((s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length);
 	const padToFn = options.padToFn ?? ((s: string, w: number) => `${s}${" ".repeat(Math.max(0, w - visWidthFn(s)))}`);
 	const { pad: outerPad, innerWidth: cardWidth } = outerMargin(width);
-	const fgPrompt =
-		typeof theme.fgResolved === "function"
-			? theme.fgResolved("userMessageText", PROMPT_MARKER)
-			: theme.fg("userMessageText", PROMPT_MARKER);
-	const leadMarker = options.steered
-		? `${theme.fg("accent", "*")} `
-		: `${DIM_SGR}${fgPrompt}${BOLD_OFF} `;
-
-	const blankCardRow = `${outerPad}${fillBgRow(theme, "userMessageBg", "", cardWidth, padToFn, visWidthFn)}`;
+	const leadMarker = options.steered ? theme.fg("accent", "*") : theme.fg("dim", PROMPT_MARKER);
 	const contentRows = mdRows.map((line, idx) => {
-		const prefix = idx === 0 ? leadMarker : "  ";
-		let composed = ` ${prefix}${line}`;
+		let composed = cardWidth > 2 ? `${idx === 0 ? leadMarker : " "} ${line}` : line;
 		if (idx === 0 && options.reaction) {
-			const gap = Math.max(1, cardWidth - 1 - visWidthFn(composed) - visWidthFn(options.reaction));
-			composed = `${composed}${" ".repeat(gap)}${options.reaction}`;
+			const gap = cardWidth - visWidthFn(composed) - visWidthFn(options.reaction);
+			if (gap > 0) composed += `${" ".repeat(gap)}${options.reaction}`;
 		}
 		return `${outerPad}${fillBgRow(theme, "userMessageBg", composed, cardWidth, padToFn, visWidthFn)}`;
 	});
 
 	return {
-		rows: [blankCardRow, ...contentRows, blankCardRow],
-		firstContentRow: 1,
+		rows: contentRows,
+		firstContentRow: 0,
 		cardWidth,
 		outerPad,
 	};
@@ -415,24 +430,22 @@ export function buildClaudeWelcomeRows(
 	theme: { fg: (c: string, t: string) => string },
 	truncateFn: (s: string, w: number) => string,
 	cwd = process.cwd(),
+	session?: { model?: { name?: string; id?: string }; thinkingLevel?: string },
 ): string[] {
-	if (width < 12) return [];
+	if (width <= 0) return [];
 	const { pad, innerWidth } = outerMargin(width);
-	const crab = CLAUDE_CRAB.map((row) => `${CORAL_SGR}${row}${FG_RESET}`);
-	const sep = theme.fg("muted", " · ");
-	const hints = [
-		`${theme.fg("text", "esc")} ${theme.fg("dim", "interrupt")}`,
-		`${theme.fg("text", "ctrl+l/ctrl+d")} ${theme.fg("dim", "clear/exit")}`,
-		`${theme.fg("text", "/")} ${theme.fg("dim", "commands")}`,
-		`${theme.fg("text", "!")} ${theme.fg("dim", "bash")}`,
-	].join(sep);
+	const model = session?.model?.name || session?.model?.id;
+	const effort = model && session?.thinkingLevel && session.thinkingLevel !== "off" ? session.thinkingLevel : "";
+	const showCrab = innerWidth >= 11 + Math.max(16, model ? Bun.stringWidth(model) : 0);
+	const room = innerWidth - (showCrab ? 11 : 0);
+	const detail = model ? `${model}${effort ? ` with ${effort} effort` : ""}` : "/ commands · ! bash";
 	const ver = version ? ` ${theme.fg("dim", `v${version}`)}` : "";
 	const rows = [
-		`${crab[0]} ${theme.fg("text", `${BOLD_ON}Oh My Pi${BOLD_OFF}`)}${ver}`,
-		`${crab[1]} ${hints}`,
-		`${crab[2]} ${theme.fg("dim", cwd)}`,
+		`${theme.fg("text", `${BOLD_ON}Oh My Pi${BOLD_OFF}`)}${ver}`,
+		theme.fg("dim", model && Bun.stringWidth(detail) > room ? model : detail),
+		theme.fg("dim", Bun.stringWidth(cwd) > room ? `…${cwd.slice(Math.max(cwd.lastIndexOf("/"), cwd.lastIndexOf("\\"), 0))}` : cwd),
 	];
-	return rows.map((line) => `${pad}${truncateFn(line, innerWidth)}`);
+	return rows.map((line, i) => `${pad}${showCrab ? `${theme.fg("accent", CLAUDE_CRAB[i]!)}  ` : ""}${truncateFn(line, room)}`);
 }
 
 export function buildClaudeWorkingRow(
@@ -448,7 +461,10 @@ export function buildClaudeWorkingRow(
 	const styledSpinner = theme.fg("accent", spinnerGlyph);
 	const styledLabel = theme.fg("accent", labelText);
 	const statParts: string[] = [];
-	if (elapsedSecs !== undefined) statParts.push(`${Math.max(0, elapsedSecs)}s`);
+	if (elapsedSecs !== undefined) {
+		const seconds = Math.max(0, Math.floor(elapsedSecs));
+		statParts.push(seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`);
+	}
 	if (outTokens > 0) statParts.push(`↓ ${formatTokensCompact(outTokens)} tokens`);
 	const stats = statParts.length > 0 ? ` ${theme.fg("dim", `(${statParts.join(" · ")})`)}` : "";
 	return `${pad}${truncateFn(`${styledSpinner} ${styledLabel}${stats}`, innerWidth)}`;
@@ -880,21 +896,31 @@ export async function installClaudePainters(): Promise<boolean> {
 
 	try {
 		void preloadOmpSyntaxHighlighter();
-		const [paintMod, widthMod, ansiMod, mdMod, caMod] = await Promise.all([
+		const [paintMod, widthMod, ansiMod, mdMod, caMod, { signal }] = await Promise.all([
 			import("@oh-my-pi/pi-tui/term/paint"),
 			import("@oh-my-pi/pi-tui/text/width"),
 			import("@oh-my-pi/pi-tui/text/ansi"),
 			import("@oh-my-pi/pi-tui/text/markdown/index"),
 			import("@oh-my-pi/pi-coding-agent").catch(() => undefined),
+			import("@oh-my-pi/pi-tui"),
 		]);
+		if (isClaudePaintersInstalled()) return true;
+
+		// The welcome card is painted before session_start hooks choose the
+		// effective effort. Track only these two fields in its per-size cache.
+		const welcomeModel = signal<string | undefined>(undefined);
+		const welcomeEffort = signal<string | undefined>(undefined);
 
 		// Patch InteractiveMode -> Shell.transcript spacing + capture live session for footer `auto` thinking display
 		const InteractiveMode = (caMod as any)?.InteractiveMode;
 		if (InteractiveMode?.prototype && !InteractiveMode.prototype[INTERACTIVE_MODE_PATCHED_KEY]) {
 			const captureSession = (inst: any) => {
+				keepAgentMessages(inst.eventController);
 				const sess = inst?.viewSession ?? inst?.session;
 				if (sess && typeof sess === "object") {
 					(globalThis as any)[ACTIVE_SESSION_KEY] = sess;
+					welcomeModel.set(sess.model?.name || sess.model?.id);
+					welcomeEffort.set(sess.thinkingLevel);
 				}
 			};
 			for (const methodName of [
@@ -930,7 +956,7 @@ export async function installClaudePainters(): Promise<boolean> {
 			InteractiveMode.prototype[INTERACTIVE_MODE_PATCHED_KEY] = true;
 		}
 
-		const { definePainter, defineRolePainter, painterFor, releasePaintCache, roleOf, EMPTY_BLOCK } = paintMod as any;
+		const { definePainter, defineRolePainter, painterFor, roleOf, EMPTY_BLOCK } = paintMod;
 		const { padTo, truncate, visibleWidth, wrap, replaceTabs } = widthMod as any;
 		const { stripEscapes } = ansiMod as any;
 		const { renderMarkdownFrame, takeExtensionLinks } = mdMod as any;
@@ -1089,12 +1115,14 @@ export async function installClaudePainters(): Promise<boolean> {
 			defineRolePainter("card", "omp.welcome", (node: any, cx: any) => {
 				if (process.env.OMP_POLISH_LOGO === "off" || cx.width <= 0) return EMPTY_BLOCK;
 				const look = node?.props?.()?.term ?? {};
-				const rows = buildClaudeWelcomeRows(String(look.version ?? ""), cx.width, cx.theme, truncate, process.cwd());
+				const rows = buildClaudeWelcomeRows(String(look.version ?? ""), cx.width, cx.theme, truncate, process.cwd(), {
+					model: { name: welcomeModel() }, thinkingLevel: welcomeEffort(),
+				});
 				return rows.length > 0 ? { rows } : EMPTY_BLOCK;
 			});
 		}
 
-		// 2. User Prompt Bubble -> Padded #484c54 (#f0f0f0 light) card inset 1 col left/right with dim ❯
+		// 2. One prompt band, aligned with the composer and assistant gutter.
 		const origUser = safePainterFor({ kind: "card", props: () => ({ role: "omp.user" }) } as any);
 		defineRolePainter("card", "omp.user", (node: any, cx: any) => {
 			if (cx.width <= 0) return EMPTY_BLOCK;
@@ -1108,7 +1136,7 @@ export async function installClaudePainters(): Promise<boolean> {
 
 			const theme = cx.theme;
 			const { innerWidth: cardWidth } = outerMargin(cx.width);
-			const textWidth = Math.max(1, cardWidth - 4);
+			const textWidth = cardWidth > 2 ? cardWidth - 2 : cardWidth;
 			const textColorTheme = theme.has("userMessageText")
 				? theme
 				: Object.create(theme, {
@@ -1139,7 +1167,7 @@ export async function installClaudePainters(): Promise<boolean> {
 			if (built.rows.length === 0) return EMPTY_BLOCK;
 			if (cx.height === 1) return { rows: [built.rows[built.firstContentRow]!] };
 
-			const rows = [...built.rows];
+			const rows = built.rows;
 			const strip = cx.images && node?.children?.()?.find((c: any) => roleOf(c) === "omp.user.images");
 			for (const image of strip ? strip.children() : []) {
 				rows.push("", ...cx.paint(image, built.cardWidth).rows.map((r: string) => `${built.outerPad}${r}`));
@@ -1261,8 +1289,11 @@ export async function installClaudePainters(): Promise<boolean> {
 					pushStreamed(indented.map((r) => `${pad}${r}`), frame.stable, cProps.stream === true);
 					rendered = true;
 				} else if (role === "omp.turn.usage" && process.env.OMP_POLISH_TURN_USAGE !== "1") {
-					// Suppress noisy per-turn clock/usage footer just like Claude Code
-					continue;
+					const label = child.children().find((part: { key(): string }) => part.key() === "text");
+					const elapsed = String(label?.props().text ?? "").match(/^((?:\d+h\s*)?(?:\d+m\s*)?\d+(?:\.\d+)?s)\b/);
+					if (elapsed && rendered && process.env.OMP_POLISH_TURN_USAGE !== "0") {
+						rows.push("", `${pad}${truncate(theme.fg("dim", `✻ Worked for ${elapsed[1]}`), railWidth)}`);
+					}
 				} else if (role === "omp.figure.chart.pending") {
 					deferredAt = Math.min(deferredAt, rows.length);
 					afterFigure = rendered;
@@ -1484,6 +1515,11 @@ export async function installClaudePainters(): Promise<boolean> {
 					return EMPTY_BLOCK;
 				}
 
+				// Native URL cards carry delivery receipts, failures and expansion state, not a file diff.
+				if (props.name === "write" && (term.look === "write-card" || isControlWrite(term.args))) {
+					return insetPaintedBlock(origToolBlock, node, cx);
+				}
+
 				// B. Edit / Write -> Claude Code `● Update <path>` / `● Write <path>` + `⎿ stats` + Shiki word-diff bands
 				if (props.name === "edit" || props.name === "write") {
 					const store = (globalThis as any)[FILE_DIFF_STORE_KEY] as Map<string, RecordedFileMutation> | undefined;
@@ -1512,7 +1548,7 @@ export async function installClaudePainters(): Promise<boolean> {
 					const verb = props.name === "write" ? "Write" : "Update";
 					const dot = statusDot(theme, recorded?.isError ? "error" : props.status, running);
 					const head = `${pad}${truncate(
-						`${dot} ${theme.fg("toolTitle", `${BOLD_ON}${verb}${BOLD_OFF} ${displayPath}`)}`,
+						`${dot} ${theme.fg("toolTitle", `${BOLD_ON}${verb}${BOLD_OFF}${displayPath ? `(${displayPath})` : ""}`)}`,
 						railWidth,
 					)}`;
 
@@ -1624,7 +1660,75 @@ export async function installClaudePainters(): Promise<boolean> {
 			{ prefix: true },
 		);
 
-		// 7. Presented Event / User ! Bash / $ Python Rows -> Status ● instead of dim •
+		// The host has already cleaned the sender and masked the Markdown body.
+		// Wrap by terminal cells before applying the preview limit, including long CJK lines.
+		const paintMessage: Painter = (node, cx) => {
+			if (cx.width <= 0) return EMPTY_BLOCK;
+			const { pad, innerWidth } = outerMargin(cx.width);
+			const { head, term } = node.props() as { head?: readonly { t: string }[]; term?: { expanded?: boolean } };
+			const title = head?.map(span => span.t).join("") ?? "";
+			const rows = [`${pad}${truncate(cx.theme.fg("accent", `${REPLY_MARKER} ${title}`), innerWidth)}`];
+			const md = node.children().find(child => child.kind === "md");
+			const body = md?.props();
+			if (body && "text" in body && typeof body.text === "string" && body.text) {
+				const text = body.text;
+				const lines: string[] = wrap(replaceTabs(text), Math.max(1, innerWidth - 4));
+				const shown = term?.expanded ? lines.length : Math.min(3, lines.length);
+				for (let i = 0; i < shown; i++) {
+					const prefix = i === 0 ? `  ${cx.theme.fg("dim", RESULT_BRANCH)} ` : "    ";
+					rows.push(`${pad}${truncate(`${prefix}${lines[i]}`, innerWidth)}`);
+				}
+				if (shown < lines.length) rows.push(`${pad}${truncate(cx.theme.fg("dim", `    … +${lines.length - shown} more (ctrl+o to expand)`), innerWidth)}`);
+			}
+			return { rows: cx.height === undefined ? rows : rows.slice(0, cx.height) };
+		};
+		defineRolePainter("card", "omp.irc", paintMessage, { prefix: true });
+
+		// Interactive ! / $ runs are distinct from model tool calls. Leave images
+		// to the native painter so their protocol and linked placeholders survive.
+		for (const role of ["omp.bash", "omp.eval"]) {
+			const native = safePainterFor({ kind: "tool", props: () => ({ role }) });
+			const paintRun: Painter = (node, cx) => {
+				if (cx.width <= 0) return EMPTY_BLOCK;
+				const { command, collapsed, term, status, exit } = node.props() as {
+					command?: string; collapsed?: boolean; status?: string; exit?: number;
+					term?: { look: string; color: string; lines: string[]; images: string[]; notices: { color: string; text: string }[] };
+				};
+				if (term?.look !== "exec-run" || term.images.length || cx.width < 8) return insetPaintedBlock(native, node, cx);
+				const { pad, innerWidth } = outerMargin(cx.width);
+				const marker = role === "omp.bash" ? "!" : "$";
+				const prompt = term.color === "dim" ? marker.repeat(2) : marker;
+				const light = isLightOmpTheme(cx.theme);
+				const bg = light ? "\x1b[48;2;250;235;245m" : "\x1b[48;2;65;60;65m";
+				const fg = light ? "\x1b[38;2;31;35;40m" : "\x1b[38;2;255;255;255m";
+				const input: string[] = wrap(replaceTabs(command ?? ""), innerWidth - prompt.length - 1);
+				const rows = input.map((line, i) => {
+					const lead = i === 0 ? cx.theme.fg(term.color, prompt) : " ".repeat(prompt.length);
+					return pad + paintSolidBand(padTo(`${lead} ${line}`, innerWidth), bg, fg);
+				});
+				const output: string[] = [];
+				for (const line of term.lines) {
+					const parts = wrap(replaceTabs(line), innerWidth - 4);
+					if (parts.length) output.push(...parts);
+					else output.push("");
+				}
+				const hidden = collapsed === false ? 0 : Math.max(0, output.length - 20);
+				const branch = `  ${cx.theme.fg("dim", RESULT_BRANCH)} `;
+				for (let i = hidden; i < output.length; i++) rows.push(`${pad}${i === hidden ? branch : "    "}${output[i]}`);
+				const note = (color: string, text: string) => {
+					for (const line of wrap(cx.theme.fg(color, text), innerWidth - 4)) rows.push(`${pad}${branch}${line}`);
+				};
+				if (hidden) note("dim", `… ${hidden} more lines (ctrl+o to expand)`);
+				for (const notice of term.notices) note(notice.color, notice.text);
+				if (status === "running") note("dim", "Running… (esc to cancel)");
+				else if (status === "cancelled") note("warning", "Cancelled");
+				else if (status === "error") note("error", exit == null ? "Failed" : `Exit code ${exit}`);
+				return { rows: cx.height === undefined ? rows : rows.slice(0, cx.height) };
+			};
+			defineRolePainter("tool", role, paintRun);
+		}
+
+		// Presented events use the same status dot as calls.
 		for (const role of PRESENTED_ROLES) {
 			const origPres = safePainterFor({ kind: "tool", props: () => ({ role }) } as any);
 			defineRolePainter("tool", role, (node: any, cx: any) => {
@@ -1650,7 +1754,6 @@ export async function installClaudePainters(): Promise<boolean> {
 			});
 		}
 
-		try { if (typeof releasePaintCache === "function") releasePaintCache(); } catch {}
 		(globalThis as any)[PAINTERS_INSTALLED_KEY] = true;
 		return true;
 	} catch {
