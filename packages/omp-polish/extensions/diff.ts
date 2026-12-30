@@ -39,6 +39,7 @@ function truncateAnsi(text: string, maxCols: number): string {
 
 export const DIFF_PALETTES = {
 	dark: {
+		baseFg: "\x1b[38;2;236;240;245m",
 		addedBg: "\x1b[48;2;34;92;43m",
 		removedBg: "\x1b[48;2;122;41;54m",
 		addedWordBg: "\x1b[48;2;56;166;96m",
@@ -47,6 +48,7 @@ export const DIFF_PALETTES = {
 		removedGutter: "\x1b[38;2;230;120;120m",
 	},
 	light: {
+		baseFg: "\x1b[38;2;31;35;40m",
 		addedBg: "\x1b[48;2;230;255;236m",
 		removedBg: "\x1b[48;2;255;235;233m",
 		addedWordBg: "\x1b[48;2;171;242;188m",
@@ -55,6 +57,50 @@ export const DIFF_PALETTES = {
 		removedGutter: "\x1b[38;2;207;34;46m",
 	},
 };
+
+export function isLightOmpTheme(theme: any): boolean {
+	return theme?.dark === false || theme?.appearance === "light" || String(theme?.name ?? "").endsWith("-light");
+}
+
+/**
+ * Paint a full-width callout or diff band with an explicit 24-bit background AND foreground,
+ * re-asserting `bg` after SGR 0/49 resets and `fg` after SGR 0/39 resets (skipping 38;2;R;G;B
+ * and 48;2;R;G;B channel arguments so RGB values 39/49 never false-match). Prevents dark-on-dark
+ * text when a dark-mode desktop PTY is mirrored onto a light-background mobile Rex Pocket view.
+ */
+export function paintSolidBand(row: string, bg: string, fg: string): string {
+	const rewritten = row.replace(/\x1b\[([0-9;]*)m/g, (full, rawParams: string) => {
+		const parts = rawParams === "" ? [0] : rawParams.split(";").map((p) => (p === "" ? 0 : Number(p)));
+		let resetFg = false;
+		let resetBg = false;
+		for (let i = 0; i < parts.length; ) {
+			const code = parts[i]!;
+			if (code === 38 || code === 48 || code === 58) {
+				const mode = parts[i + 1];
+				if (mode === 2) {
+					i += 5;
+					continue;
+				}
+				if (mode === 5) {
+					i += 3;
+					continue;
+				}
+			}
+			if (code === 0) {
+				resetFg = true;
+				resetBg = true;
+			} else if (code === 39) {
+				resetFg = true;
+			} else if (code === 49) {
+				resetBg = true;
+			}
+			i++;
+		}
+		if (!resetFg && !resetBg) return full;
+		return `${full}${resetBg ? bg : ""}${resetFg ? fg : ""}`;
+	});
+	return `${bg}${fg}${rewritten}\x1b[39;49m`;
+}
 
 type HighlightFn = (code: string, lang?: string) => string[];
 type LangFromPathFn = (path: string) => string | undefined;
@@ -319,7 +365,7 @@ export function renderClaudeDiffRows(
 ): string[] {
 	if (entries.length === 0 || width <= 4) return [];
 	const shown = maxLines !== undefined ? entries.slice(0, maxLines) : entries;
-	const palette = theme.dark === false ? DIFF_PALETTES.light : DIFF_PALETTES.dark;
+	const palette = isLightOmpTheme(theme) ? DIFF_PALETTES.light : DIFF_PALETTES.dark;
 	const bodies = shown.map((e) => e.body.replace(/\t/g, "    "));
 
 	let highlighted: string[] | undefined;
@@ -351,7 +397,7 @@ export function renderClaudeDiffRows(
 		i = addedEnd;
 	}
 
-	const { addedBg, removedBg, addedGutter, removedGutter } = palette;
+	const { baseFg, addedBg, removedBg, addedGutter, removedGutter } = palette;
 	const outerPad = width > 4 ? " " : "";
 	const inner = Math.max(10, width - (outerPad ? 2 : 0));
 	const out = shown.map((entry, idx) => {
@@ -366,7 +412,7 @@ export function renderClaudeDiffRows(
 		if (entry.sign === " ") return `${outerPad}${text}`;
 		const bg = entry.sign === "+" ? addedBg : removedBg;
 		const pad = " ".repeat(Math.max(0, inner - visibleWidth(text)));
-		return `${outerPad}${bg}${text.replace(/\x1b\[(?:0|49)?m/g, (m) => `${m}${bg}`)}${pad}${BG_RESET}`;
+		return `${outerPad}${paintSolidBand(`${text}${pad}`, bg, baseFg)}`;
 	});
 
 	const hidden = entries.length - shown.length;

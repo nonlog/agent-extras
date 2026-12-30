@@ -11,6 +11,7 @@ import ompPolishChrome, {
 import {
 	buildDiffFromBeforeAfter,
 	buildWriteDiff,
+	paintSolidBand,
 	parseDiffEntriesFromText,
 	renderClaudeDiffRows,
 } from "../extensions/diff.ts";
@@ -21,6 +22,7 @@ import {
 	SUBAGENT_LEAD_RGB,
 	buildClaudeSubagentsHudRows,
 	buildClaudeTodoHudRows,
+	buildClaudeTopicRows,
 	buildClaudeUserRows,
 	buildClaudeWelcomeRows,
 	buildClaudeWorkingRow,
@@ -600,6 +602,50 @@ describe("omp-polish painters & chrome helpers", () => {
 		expect(replayed).toBe(1);
 		mockT.append(() => null, { compact: () => true, prompt: false });
 		expect(mockT.items[1].compact()).toBe(false);
+
+		// Verify update_topic & diff rows carry explicit 24-bit RGB foregrounds alongside their 24-bit backgrounds
+		// so dark-mode desktop Rex PTYs mirrored onto light-background mobile Rex Pocket stay high-contrast (>12:1)
+		// instead of falling back to Rex Pocket's black default foreground on dark #2e323a / #225c2b bands.
+		const realisticDarkTheme = {
+			dark: true,
+			fg: (color: string, text: string) =>
+				color === "accent" ? `\x1b[38;2;215;119;87m${text}\x1b[39m` : text,
+		};
+		const topicDarkRows = buildClaudeTopicRows(
+			[{ title: "", summary: "已按这个结构推送，GitHub 首页默认显示英文 README.md。" }],
+			realisticDarkTheme,
+			80,
+		);
+		expect(topicDarkRows.length).toBe(1);
+		// Must set #2e323a bg AND explicit #f5f6f8 fg, and re-assert #f5f6f8 right after `▍`'s `\x1b[39m`!
+		expect(topicDarkRows[0]).toContain("\x1b[48;2;46;50;58m\x1b[38;2;245;246;248m");
+		expect(topicDarkRows[0]).toContain("\x1b[38;2;215;119;87m▍\x1b[39m\x1b[38;2;245;246;248m 已按这个结构推送");
+		expect(topicDarkRows[0]?.endsWith("\x1b[39;49m")).toBe(true);
+
+		const realisticLightTheme = {
+			dark: false,
+			fg: (color: string, text: string) =>
+				color === "accent" ? `\x1b[38;2;200;90;50m${text}\x1b[39m` : text,
+		};
+		const topicLightRows = buildClaudeTopicRows(
+			[{ title: "进度", summary: "浅色主题原生显示。" }],
+			realisticLightTheme,
+			80,
+		);
+		expect(topicLightRows[0]).toContain("\x1b[48;2;242;243;245m\x1b[38;2;31;35;40m");
+		expect(topicLightRows[0]).toContain("▍\x1b[39m\x1b[38;2;31;35;40m \x1b[1m进度\x1b[22m: 浅色主题原生显示。");
+
+		// Verify RGB channel values 39 or 49 inside 38;2;39;49;100m are NEVER misparsed as SGR 39/49 resets
+		const trickyRgb = paintSolidBand("\x1b[38;2;39;49;100mhello\x1b[39m world", "\x1b[48;2;46;50;58m", "\x1b[38;2;245;246;248m");
+		expect(trickyRgb).toContain("\x1b[38;2;39;49;100mhello\x1b[39m\x1b[38;2;245;246;248m world");
+
+		const diffDarkRows = renderClaudeDiffRows(
+			[{ sign: "+", num: "1", body: "const ok = true;" }],
+			80,
+			realisticDarkTheme,
+		);
+		expect(diffDarkRows[0]).toContain("\x1b[48;2;34;92;43m\x1b[38;2;236;240;245m");
+		expect(diffDarkRows[0]).toContain("\x1b[39m\x1b[38;2;236;240;245mconst ok = true;");
 	});
 
 	test("registers omp-polish composer shape, spinner verbs, and footer widget", async () => {

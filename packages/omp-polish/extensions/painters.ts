@@ -5,7 +5,9 @@ import {
 	DIFF_PREVIEW_LINES,
 	type DiffLineEntry,
 	type ExtractedDiff,
+	isLightOmpTheme,
 	lineCountLabel,
+	paintSolidBand,
 	parseDiffEntriesFromText,
 	preloadOmpSyntaxHighlighter,
 	renderClaudeDiffRows,
@@ -24,7 +26,7 @@ export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics"
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
 export const ACTIVE_SESSION_KEY = Symbol.for("omp-polish.active-session");
-const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v11");
+const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v12");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
 const INTERACTIVE_MODE_PATCHED_KEY = Symbol.for("omp-polish.interactive-mode.spacing.v3");
 const NOT_COMPACT_ACCESSOR = () => false;
@@ -124,6 +126,45 @@ function shortPathFrom(rawPath: unknown, cwd = process.cwd()): string {
 function outerMargin(width: number): { pad: string; innerWidth: number } {
 	if (width <= 4) return { pad: "", innerWidth: Math.max(1, width) };
 	return { pad: " ", innerWidth: width - 2 };
+}
+
+export function buildClaudeTopicRows(
+	topics: ReadonlyArray<{ title: string; summary: string }>,
+	theme: any,
+	width: number,
+	options: {
+		wrapFn?: (text: string, w: number) => string[];
+		padToFn?: (s: string, w: number) => string;
+		visWidthFn?: (s: string) => number;
+	} = {},
+): string[] {
+	if (topics.length === 0 || width <= 0) return [];
+	const visWidthFn =
+		options.visWidthFn ??
+		((s: string) => (typeof Bun !== "undefined" && typeof Bun.stringWidth === "function" ? Bun.stringWidth(s) : s.replace(/\x1b\[[0-9;]*m/g, "").length));
+	const padToFn = options.padToFn ?? ((s: string, w: number) => `${s}${" ".repeat(Math.max(0, w - visWidthFn(s)))}`);
+	const wrapFn = options.wrapFn ?? ((s: string) => s.split("\n"));
+	const light = isLightOmpTheme(theme);
+	const bar = theme?.fg ? theme.fg("accent", TOPIC_BAR) : `${CORAL_SGR}${TOPIC_BAR}${FG_RESET}`;
+	const calloutBg = light ? "\x1b[48;2;242;243;245m" : "\x1b[48;2;46;50;58m";
+	const calloutFg = light ? "\x1b[38;2;31;35;40m" : "\x1b[38;2;245;246;248m";
+	const { pad, innerWidth: railWidth } = outerMargin(width);
+	const inner = Math.max(1, railWidth - 4);
+	const out: string[] = [];
+	topics.forEach((item, idx) => {
+		if (idx > 0) out.push("");
+		const body =
+			item.title && item.summary
+				? `${BOLD_ON}${item.title}${BOLD_OFF}: ${item.summary}`
+				: item.summary || item.title;
+		const wrapped = wrapFn(body, inner);
+		wrapped.forEach((ln: string) => {
+			const rawLine = `${bar} ${ln} `;
+			const padded = visWidthFn(rawLine) < railWidth ? padToFn(rawLine, railWidth) : rawLine;
+			out.push(`${pad}${paintSolidBand(padded, calloutBg, calloutFg)}`);
+		});
+	});
+	return out;
 }
 
 export function fillBgRow(
@@ -1358,25 +1399,12 @@ export async function installClaudePainters(): Promise<boolean> {
 			return theme.fg("success", REPLY_MARKER);
 		};
 
-		const renderTopicBars = (topics: ReadonlyArray<{ title: string; summary: string }>, theme: any, width: number): string[] => {
-			const bar = theme.fg("accent", TOPIC_BAR);
-			const calloutBg = theme?.dark === false ? "\x1b[48;2;242;242;245m" : "\x1b[48;2;46;50;58m";
-			const { pad, innerWidth: railWidth } = outerMargin(width);
-			const inner = Math.max(1, railWidth - 4);
-			const out: string[] = [];
-			topics.forEach((item, idx) => {
-				if (idx > 0) out.push("");
-				const body = item.title && item.summary ? `${BOLD_ON}${item.title}${BOLD_OFF}: ${item.summary}` : (item.summary || item.title);
-				const wrapped = wrap(theme.fg("text", body), inner);
-				wrapped.forEach((ln: string, lineIdx: number) => {
-					const rawLine = lineIdx === 0 ? `${bar} ${ln} ` : `${bar} ${ln} `;
-					const padded = visibleWidth(rawLine) < railWidth ? padTo(rawLine, railWidth) : rawLine;
-					const painted = `${calloutBg}${padded.replace(BG_RESET_RE, (m: string) => `${m}${calloutBg}`)}\x1b[49m`;
-					out.push(`${pad}${painted}`);
-				});
+		const renderTopicBars = (topics: ReadonlyArray<{ title: string; summary: string }>, theme: any, width: number): string[] =>
+			buildClaudeTopicRows(topics, theme, width, {
+				wrapFn: wrap,
+				padToFn: padTo,
+				visWidthFn: visibleWidth,
 			});
-			return out;
-		};
 
 		const origToolBlock = safePainterFor({ kind: "tool", props: () => ({ role: "omp.tool.bash" }) } as any);
 		defineRolePainter(
