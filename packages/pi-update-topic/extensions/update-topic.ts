@@ -109,7 +109,7 @@ const TOPIC_PARAMETERS = {
 } as const
 
 export default function (pi: any) {
-  const isOmpHost = typeof pi?.pi?.getAgentDir === "function"
+  const isOmpHost = typeof pi?.pi?.getAgentDir === "function" || typeof pi?.registerTranscriptPresenter === "function"
   if (isOmpHost) pi.setLabel?.("pi-update-topic")
 
   let silentToolTurns = 0
@@ -184,9 +184,15 @@ export default function (pi: any) {
 
   if (isOmpHost) {
     pi.on("before_agent_start", async (event: any) => {
-      if (!Array.isArray(event?.systemPrompt)) return
-      if (event.systemPrompt.some((s: unknown) => typeof s === "string" && s.includes("<progress_reporting>"))) return
-      return { systemPrompt: [...event.systemPrompt, OMP_PROGRESS_GUIDELINE] }
+      const sp = event?.systemPrompt
+      if (typeof sp === "string") {
+        if (sp.includes("<progress_reporting>")) return
+        return { systemPrompt: sp + "\n\n" + OMP_PROGRESS_GUIDELINE }
+      }
+      if (Array.isArray(sp)) {
+        if (sp.some((s: unknown) => typeof s === "string" && s.includes("<progress_reporting>"))) return
+        return { systemPrompt: [...sp, OMP_PROGRESS_GUIDELINE] }
+      }
     })
   }
 
