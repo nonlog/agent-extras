@@ -7,7 +7,7 @@ import {
 	type ExtensionAPI,
 	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, Container, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, Container, Text, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import bash from "@shikijs/langs/shellscript";
 import css from "@shikijs/langs/css";
 import c from "@shikijs/langs/c";
@@ -196,11 +196,11 @@ const PALETTES = {
 		defaultFg: "#D4D4D4",
 		typeFg: "#4EC9B0",
 		variableFg: "#9CDCFE",
-		addedBg: "\x1b[48;2;13;46;16m",
-		removedBg: "\x1b[48;2;63;12;16m",
+		addedBg: "\x1b[48;2;34;92;43m",
+		removedBg: "\x1b[48;2;122;41;54m",
 		// Brighter bands for the words that changed within a replaced line
-		addedWordBg: "\x1b[48;2;31;95;38m",
-		removedWordBg: "\x1b[48;2;122;30;36m",
+		addedWordBg: "\x1b[48;2;56;166;96m",
+		removedWordBg: "\x1b[48;2;179;89;107m",
 		// Line numbers and +/- signs tinted to match their band, like Claude Code, instead of dim gray
 		addedGutter: "\x1b[38;2;120;200;120m",
 		removedGutter: "\x1b[38;2;230;120;120m",
@@ -406,7 +406,7 @@ function lineCount(n: number): string {
 function errorText(theme: any, text: string, expanded: boolean): Text {
 	const lines = text.trim().split("\n");
 	const body = expanded ? lines.join("\n    ") : lines[0] + (lines.length > 1 ? theme.fg("dim", `  (${keyHint("app.tools.expand", "details")})`) : "");
-	return new Text(theme.fg("error", `  └ ${body}`), 0, 0);
+	return new Text(theme.fg("error", `  ⎿ ${body}`), 0, 0);
 }
 
 function empty() {
@@ -417,10 +417,44 @@ export default function (pi: ExtensionAPI) {
 	const cwd = process.cwd();
 	const groupOf = new Map<string, Group>();
 	const rowInvalidate = new Map<string, () => void>();
+	type Topic = { title: string; summary: string };
+	const codemodeTopics = new Map<string, Topic[]>();
+	const pendingTopics = new Map<string, unknown>();
 	let current: Group | undefined;
 	let live = false;
 	// False until session_start has grouped the history; pi draws old rows before that event
 	let ready = false;
+
+	const recordCodemodeTopic = (rootId: string, rawArgs: unknown): boolean => {
+		if (!rootId || rawArgs === undefined || rawArgs === null) return false;
+		let parsed: unknown = rawArgs;
+		if (typeof rawArgs === "string") {
+			try {
+				parsed = JSON.parse(rawArgs);
+			} catch {
+				return false;
+			}
+		}
+		if (!parsed || typeof parsed !== "object") return false;
+		const title = "title" in parsed && typeof parsed.title === "string" ? replaceControlCharacters(stripTerminalSequences(parsed.title)).trim() : "";
+		const summary = "summary" in parsed && typeof parsed.summary === "string" ? replaceControlCharacters(stripTerminalSequences(parsed.summary)).trim() : "";
+		if (!title && !summary) return false;
+		const list = codemodeTopics.get(rootId) ?? [];
+		if (list.some((item) => item.title === title && item.summary === summary)) return false;
+		list.push({ title, summary });
+		codemodeTopics.set(rootId, list);
+		return true;
+	};
+
+	// Code can contain comments, branches and rejected calls. Only replay actual results.
+	const recordTopics = (rootId: string, calls: unknown) => {
+		if (!Array.isArray(calls)) return;
+		let changed = false;
+		for (const call of calls) {
+			if (call?.name === "update_topic" && call.status === "ok" && recordCodemodeTopic(rootId, call.args ?? call.arguments)) changed = true;
+		}
+		if (changed) rowInvalidate.get(rootId)?.();
+	};
 
 	const refresh = (group: Group) => {
 		for (const m of group.members) rowInvalidate.get(m.id)?.();
@@ -446,17 +480,25 @@ export default function (pi: ExtensionAPI) {
 	const reset = () => {
 		for (const g of new Set(groupOf.values())) if (g.timer) clearInterval(g.timer);
 		groupOf.clear();
+		codemodeTopics.clear();
+		pendingTopics.clear();
 		current = undefined;
 		ready = false;
 	};
 
-	// Rebuild groups for history so resumed sessions collapse the same way
-	pi.on("session_start", async (_event, ctx) => {
+	// Rebuild groups and nested codemode topics for history so resumed sessions render identically
+	const rebuildHistory = async (_event: any, ctx: any) => {
 		reset();
 		for (const entry of ctx.sessionManager.getBranch()) {
+			if (entry.type === "custom_message" && entry.display) current = undefined;
 			if (entry.type !== "message") continue;
-			const msg = entry.message as any;
-			if (msg.role === "user") current = undefined;
+			const msg = entry.message;
+			if (msg.role === "user" || (msg.role === "custom" && msg.display)) current = undefined;
+			if (msg.role === "toolResult" && msg.toolName === "codemode" && msg.toolCallId) {
+				recordTopics(msg.toolCallId, msg.details?.calls);
+				recordTopics(msg.toolCallId, msg.nestedCalls);
+				continue;
+			}
 			if (msg.role !== "assistant") continue;
 			for (const part of msg.content ?? []) {
 				if (part.type === "text" && part.text.trim()) current = undefined;
@@ -471,7 +513,7 @@ export default function (pi: ExtensionAPI) {
 		// History rows were drawn before they were grouped; a full redraw clears their stale lines
 		if (ctx.hasUI) {
 			ctx.ui.setToolsExpanded(false);
-			ctx.ui.setWidget("pi-polish-redraw", (tui) => {
+			ctx.ui.setWidget("pi-polish-redraw", (tui: any) => {
 				setTimeout(() => {
 					ctx.ui.setWidget("pi-polish-redraw", undefined);
 					tui.requestRender(true);
@@ -479,7 +521,9 @@ export default function (pi: ExtensionAPI) {
 				return new Container();
 			});
 		}
-	});
+	};
+	pi.on("session_start", rebuildHistory);
+	pi.on("session_tree", rebuildHistory);
 
 	pi.on("agent_start", async () => {
 		live = true;
@@ -494,6 +538,10 @@ export default function (pi: ExtensionAPI) {
 		if (msg.role === "assistant" && (msg.content ?? []).some((c: any) => c.type === "text" && c.text.trim())) current = undefined;
 	});
 	pi.on("tool_execution_start", async (event) => {
+		if (event.parentToolCallId) {
+			if (event.toolName === "update_topic") pendingTopics.set(event.toolCallId, event.args);
+			return;
+		}
 		if (!KIND_OF[event.toolName]) {
 			current = undefined;
 			return;
@@ -503,6 +551,14 @@ export default function (pi: ExtensionAPI) {
 		refresh(group);
 	});
 	pi.on("tool_execution_end", async (event) => {
+		if (event.parentToolCallId) {
+			const args = pendingTopics.get(event.toolCallId);
+			if (args !== undefined) {
+				pendingTopics.delete(event.toolCallId);
+				if (!event.isError && recordCodemodeTopic(event.parentToolCallId, args)) rowInvalidate.get(event.parentToolCallId)?.();
+			}
+			return;
+		}
 		const group = groupOf.get(event.toolCallId);
 		const member = group?.members.find((m) => m.id === event.toolCallId);
 		if (!group || !member) return;
@@ -529,7 +585,7 @@ export default function (pi: ExtensionAPI) {
 			const secs = Math.round((Date.now() - group.started) / 1000);
 			const active = [...group.members].reverse().find((m) => !m.done) ?? group.members[group.members.length - 1];
 			const head = theme.fg("accent", `${MARK} `) + theme.fg("toolTitle", `${summary(group, true)}…`) + theme.fg("dim", ` · ${secs}s`) + failNote;
-			return new Text(`${head}\n${theme.fg("dim", `  └ ${active.label}`)}`, 0, 0);
+			return new Text(`${head}\n${theme.fg("dim", `  ⎿ ${active.label}`)}`, 0, 0);
 		}
 		const hint = theme.fg("dim", `  (${keyHint("app.tools.expand", "expand")})`);
 		const mark = theme.fg(failed ? "error" : "success", `${MARK} `);
@@ -576,7 +632,7 @@ export default function (pi: ExtensionAPI) {
 			const more = lines.length - shown.length;
 			const footer = more > 0 ? theme.fg("dim", `    … +${more} lines (${keyHint("app.tools.expand", "expand")})`) : undefined;
 			const box = new Container();
-			box.addChild(new Text(theme.fg("dim", `  └ ${stats}`), 0, 0));
+			box.addChild(new Text(theme.fg("dim", `  ⎿ ${stats}`), 0, 0));
 			box.addChild(new DiffView(shown, theme, footer, String(args?.path ?? "")));
 			return box;
 		},
@@ -601,13 +657,20 @@ export default function (pi: ExtensionAPI) {
 			return [`Wrote ${lineCount(lines.length)}`, lines.map((line, i) => `+${String(i + 1).padStart(width)} ${line}`)];
 		}),
 	};
+	const formatGenericName = (toolName: string): string => {
+		if (toolName.startsWith("mcp__")) {
+			const [, server, ...rest] = toolName.split("__");
+			if (server && rest.length) return `${server} - ${rest.join("__")}`;
+		}
+		return toolName.split("__").pop() ?? toolName;
+	};
 	// MCP and extension tools without their own UI need compact rendering too.
 	const genericTool = (toolName: string, expandedRenderer?: ToolRenderers): ToolRenderers => ({
 		renderShell: "self",
 		renderCall(args: any, theme, context) {
 			if (context.expanded && expandedRenderer?.renderCall) return expandedRenderer.renderCall(args, theme, context);
-			const name = toolName.split("__").pop() ?? toolName;
-			const detail = String(args?.command ?? args?.path ?? args?.query ?? args?.code ?? args?.url ?? "").split(/\r?\n/)[0];
+			const name = formatGenericName(toolName);
+			const detail = String(args?.operation ?? args?.command ?? args?.path ?? args?.query ?? args?.code ?? args?.url ?? "").split(/\r?\n/)[0];
 			const title = `${name}${detail ? ` ${detail}` : ""}`;
 			return new Text(dot(theme, context) + theme.fg("toolTitle", truncateToWidth(title, 160)), 0, 0);
 		},
@@ -619,10 +682,51 @@ export default function (pi: ExtensionAPI) {
 			if (expanded) return new Text(expandedBody(theme, text), 0, 0);
 			if (isPartial) return empty();
 			const count = text ? text.trimEnd().split("\n").length : 0;
-			return new Text(theme.fg("dim", `  └ ${count ? lineCount(count) : "Done"} (${keyHint("app.tools.expand", "expand")})`), 0, 0);
+			return new Text(theme.fg("dim", `  ⎿ ${count ? lineCount(count) : "Done"} (${keyHint("app.tools.expand", "expand")})`), 0, 0);
 		},
 	});
-	// Keep specialized UIs (questions, subagents, etc.); only replace Pi's generic fallback.
+	const renderTopicLines = (topics: Topic[], theme: Parameters<NonNullable<ToolRenderers["renderCall"]>>[1], width: number): string[] => {
+		if (width < 4) return [];
+		const bar = theme.fg("accent", "▎");
+		const innerWidth = Math.max(1, width - 2);
+		const out: string[] = [];
+		for (const { title, summary } of topics) {
+			const head = title ? theme.bold(title) : "";
+			const body = head && summary ? `${head}\n${summary}` : summary || head;
+			if (!body) continue;
+			if (out.length > 0) out.push("");
+			for (const line of wrapTextWithAnsi(body, innerWidth)) {
+				out.push(`${bar} ${line}`);
+			}
+		}
+		return out;
+	};
+
+	const codemodeTool = (base?: ToolRenderers): ToolRenderers => {
+		const compact = genericTool("codemode", base);
+		return {
+			renderShell: "self",
+			renderCall(args, theme, context) {
+				const id = context.toolCallId;
+				rowInvalidate.set(id, context.invalidate);
+				const topics = codemodeTopics.get(id);
+				if (!topics?.length) return compact.renderCall!(args, theme, context);
+				const inner = context.expanded && base?.renderCall
+					? base.renderCall(args, theme, context)
+					: compact.renderCall!({ code: String(args?.code ?? "").replace(/(?:await\s+)?tools\.update_topic\s*\(\s*\{[\s\S]*?\}\s*\)\s*[,;]?\s*/g, "").trim() }, theme, context);
+				return {
+					render: (width) => [...renderTopicLines(topics, theme, width), "", ...inner.render(width)],
+					invalidate: () => inner.invalidate(),
+				};
+			},
+			renderResult(result, options, theme, context) {
+				recordTopics(context.toolCallId, result.details?.calls);
+				return compact.renderResult!(result, options, theme, context);
+			},
+		};
+	};
+
+	// Keep specialized UIs (questions, subagents, etc.); replace Pi's generic fallback, codemode, and built-in MCP boxes.
 	pi.registerToolRenderer((toolName, next) => {
 		if (toolName === "write") {
 			const existing = next();
@@ -646,7 +750,8 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (renderers[toolName]) return renderers[toolName];
 		const existing = next();
-		if (toolName === "codemode") return genericTool(toolName, existing);
+		if (toolName === "codemode") return codemodeTool(existing);
+		if (toolName.startsWith("mcp__")) return genericTool(toolName, existing);
 		return existing?.renderCall || existing?.renderResult ? existing : genericTool(toolName);
 	});
 

@@ -19,11 +19,12 @@ pi install git:github.com/nonlog/agent-extras
 - Tools without a custom UI, including MCP tools such as `ctx_execute`, use a compact call line and result summary instead of Pi's large background boxes. `ctrl+o` reveals the result preview. Specialized interactive renderers are preserved.
 - Errors stay visible even when tools are collapsed.
 - Tools start collapsed on session startup and reload.
-- `codemode` also starts compact even though it has its own renderer; expanding restores its code and inner-tool details.
+- `codemode` and built-in MCP calls start compact. `ctrl+o` restores their detailed views. Successful nested `update_topic` messages appear above the script, including after restoring a session. Nested commands do not count toward the next shell group.
+- Stray reasoning tags and tool-only notes follow the thinking preview setting. Normal progress and final replies stay visible. This changes the display only.
 - Pasted image paths appear as `[Image #1]`, `[Image #2]`, etc., in the editor and user transcript; submission keeps the original paths.
 - A short instruction to the model to change files with Pi's edit and write tools instead of shell commands like `sed -i`, so you see the changes as diffs.
-
 - Host-routed `agent://`, `proc://` and `cfg://` writes stay out of the file-diff renderer, including when Windows normalizes URI separators. Pi's built-in filesystem `write` tool does not send cross-session messages by itself; the extension preserves a host-provided message renderer when available.
+
 ## Local patches
 
 Four changes on top of upstream `0.1.2`, each fixing a conflict with [`pi-open-tui`](https://github.com/OldSuns/pi-open-tui) or [`@robhowley/pi-spinner-verbs`](https://www.npmjs.com/package/@robhowley/pi-spinner-verbs).

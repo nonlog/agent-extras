@@ -74,37 +74,39 @@ test("MCP and unknown tools get compact, background-free rendering", () => {
 	}
 });
 
-test("codemode stays compact despite its custom renderer and preserves expanded details", () => {
+test("codemode and built-in MCP tools stay compact despite custom renderers and preserve expanded details", () => {
 	const { Text } = hostRequire("@earendil-works/pi-tui");
 	const base = { renderCall: () => new Text("expanded code", 0, 0), renderResult: () => new Text("expanded inner tools", 0, 0) };
-	const renderer = tools.resolve("codemode", base);
-	assert.equal(renderer.renderShell, "self");
-	assert.ok(!plain(renderer.renderCall({ code: "const result = await tools.read({});" }, theme, context()).render(80)).includes("expanded code"));
-	assert.ok(!plain(renderer.renderResult(result("raw result"), { expanded: false }, theme, context()).render(80)).includes("expanded inner tools"));
-	assert.match(plain(renderer.renderCall({}, theme, context({ expanded: true })).render(80)), /expanded code/);
-	assert.match(plain(renderer.renderResult(result("raw result"), { expanded: true }, theme, context({ expanded: true })).render(80)), /expanded inner tools/);
+	for (const name of ["codemode", "mcp__executor__pc_control"]) {
+		const renderer = tools.resolve(name, base);
+		assert.equal(renderer.renderShell, "self", name);
+		const call = plain(renderer.renderCall({ code: "const result = await tools.read({});", operation: "check_pc_status" }, theme, context()).render(80));
+		assert.ok(!call.includes("expanded code"));
+		if (name.startsWith("mcp__")) assert.match(call, /executor - pc_control check_pc_status/);
+		assert.ok(!plain(renderer.renderResult(result("raw result"), { expanded: false }, theme, context()).render(80)).includes("expanded inner tools"));
+		assert.match(plain(renderer.renderCall({}, theme, context({ expanded: true })).render(80)), /expanded code/);
+		assert.match(plain(renderer.renderResult(result("raw result"), { expanded: true }, theme, context({ expanded: true })).render(80)), /expanded inner tools/);
+	}
 });
 
-	test("specialized interactive renderers remain authoritative", () => {
-		const base = { renderCall: () => ({ render: () => ["questionnaire"], invalidate() {} }) };
-		assert.equal(tools.resolve("questionnaire", base), base);
-	});
+test("specialized interactive renderers remain authoritative", () => {
+	const base = { renderCall: () => ({ render: () => ["questionnaire"], invalidate() {} }) };
+	assert.equal(tools.resolve("questionnaire", base), base);
+});
 
-	test("agent, proc and cfg writes retain their native message and receipt renderer", () => {
-		const { Text } = hostRequire("@earendil-works/pi-tui");
-		const calls = [];
-		const base = {
-			renderCall: (args) => { calls.push(["call", args.path]); return new Text(`native ${args.path}`, 0, 0); },
-			renderResult: (_result, _options, _theme, ctx) => { calls.push(["result", ctx.args.path]); return new Text("native receipt", 0, 0); },
-		};
-		const renderer = tools.resolve("write", base);
-		for (const path of ["agent://peers", "agent:\\5856", "proc://job-1/kill", "proc:\\job-1\\kill", "cfg://ui/theme", "cfg:\\ui\\theme"]) {
-			assert.match(plain(renderer.renderCall({ path, content: "message body" }, theme, context()).render(80)), /^native /u);
-			assert.match(plain(renderer.renderResult(result("Delivered"), { expanded: false }, theme, context({ args: { path } })).render(80)), /native receipt/u);
-		}
-		assert.equal(calls.length, 12);
-		assert.match(plain(renderer.renderCall({ path: "ordinary.txt", content: "file contents" }, theme, context()).render(80)), /Write ordinary\.txt/u);
-	});
+test("agent, proc and cfg writes retain their native message and receipt renderer", () => {
+	const { Text } = hostRequire("@earendil-works/pi-tui");
+	const base = {
+		renderCall: (args) => new Text(`native ${args.path}`, 0, 0),
+		renderResult: () => new Text("native receipt", 0, 0),
+	};
+	const renderer = tools.resolve("write", base);
+	for (const path of ["agent://peers", "agent:\\5856", "proc://job-1/kill", "proc:\\job-1\\kill", "cfg://ui/theme", "cfg:\\ui\\theme"]) {
+		assert.match(plain(renderer.renderCall({ path, content: "message body" }, theme, context()).render(80)), /^native /u);
+		assert.match(plain(renderer.renderResult(result("Delivered"), { expanded: false }, theme, context({ args: { path } })).render(80)), /native receipt/u);
+	}
+	assert.match(plain(renderer.renderCall({ path: "ordinary.txt", content: "file contents" }, theme, context()).render(80)), /Write ordinary\.txt/u);
+});
 
 test("collapsed generic tools still show errors", () => {
 	const renderer = tools.resolve("ctx_execute");
@@ -604,4 +606,163 @@ test("pi-polish and pi-bar-cursor cooperate on the real editor's first startup f
 		handlers.get("session_shutdown")?.({ reason: "quit" });
 		process.stdout.write = write;
 	}
+});
+
+test("demoteLeakedThinking collapses leaked CoT and drops stray </think> in tool turns without touching final answers", async () => {
+	const { demoteLeakedThinking } = await jiti.import(fileURLToPath(new URL("../extensions/thinking.ts", import.meta.url)));
+
+	const leaked = {
+		role: "assistant",
+		usage: { reasoning: 1 },
+		content: [
+			{ type: "text", text: "Session active, test cmd updated. Call launch_app now. Tool-only." },
+			{ type: "toolCall", name: "mcp__cua__launch_app", arguments: {} },
+		],
+	};
+	const demoted = demoteLeakedThinking(leaked);
+	assert.equal(demoted.content[0].type, "thinking");
+	assert.match(demoted.content[0].thinking, /Tool-only/);
+	assert.equal(demoted.content[1].type, "toolCall");
+
+	const stray = {
+		role: "assistant",
+		content: [
+			{ type: "thinking", thinking: "Normal long reasoning block here with plenty of detail." },
+			{ type: "text", text: "</think>" },
+			{ type: "toolCall", name: "bash", arguments: {} },
+		],
+	};
+	const cleaned = demoteLeakedThinking(stray);
+	assert.equal(cleaned.content.length, 2);
+	assert.equal(cleaned.content[1].type, "toolCall");
+
+	const finalReply = {
+		role: "assistant",
+		usage: { reasoning: 1 },
+		content: [{ type: "text", text: "A".repeat(300) }],
+	};
+	assert.equal(demoteLeakedThinking(finalReply), finalReply);
+
+	// Genuine user-facing bullet-list replies in tool-calling turns MUST NEVER be swallowed!
+	const userFacingBulletInToolTurn = {
+		role: "assistant",
+		content: [
+			{ type: "thinking", thinking: "Checked Windows Event Log and found AppHangB1 on BingIMEPlusAgent.exe." },
+			{
+				type: "text",
+				text: "Windows 事件日志里抓到了实打实的崩溃/挂起记录：\n\n- **今天 `00:45:00` 挂死的程序是 `BingIMEPlusAgent.exe`**\n- 12/26 晚上还有 4 次桌面 shell 重启\n\n我立刻查它装在哪。",
+			},
+			{ type: "toolCall", name: "bash", arguments: { command: "Get-Process" } },
+		],
+	};
+	const preserved = demoteLeakedThinking(userFacingBulletInToolTurn);
+	assert.equal(preserved.content[1].type, "text");
+	assert.match(preserved.content[1].text, /BingIMEPlusAgent\.exe/);
+
+	// Mixed block with leading English CoT line + user-facing Chinese line splits cleanly
+	const mixedBlock = {
+		role: "assistant",
+		content: [
+			{
+				type: "text",
+				text: "Analyzing slow download progress at 465KB/2.6MB and deciding to poll status.\n正在下载 1.5.4 热补丁（465KB/2.6MB），等待完成后重启软件。Tool-only.",
+			},
+			{ type: "toolCall", name: "bash", arguments: {} },
+		],
+	};
+	const splitMixed = demoteLeakedThinking(mixedBlock);
+	assert.equal(splitMixed.content[0].type, "thinking");
+	assert.match(splitMixed.content[0].thinking, /^Analyzing slow download/);
+	assert.equal(splitMixed.content[1].type, "text");
+	assert.equal(splitMixed.content[1].text, "正在下载 1.5.4 热补丁（465KB/2.6MB），等待完成后重启软件。");
+});
+
+test("ordinary progress survives tool turns regardless of length, language and usage metadata", async () => {
+	const { demoteLeakedThinking } = await jiti.import(fileURLToPath(new URL("../extensions/thinking.ts", import.meta.url)));
+	for (const text of ["已完成。", "We must upgrade the server before starting the migration.", "- Task completed.\n".repeat(35), "Keep `</think>` literal.", "Tool output:\n```xml\n<think>example</think>\n``` "]) {
+		const message = { role: "assistant", usage: { reasoning: 1 }, content: [{ type: "text", text }, { type: "toolCall", name: "read" }] };
+		assert.equal(demoteLeakedThinking(message), message);
+	}
+	const tagged = { role: "assistant", content: [{ type: "text", text: "<think>first" }, { type: "text", text: "part</think>answer<think>second</think>tail" }] };
+	const before = structuredClone(tagged);
+	const display = demoteLeakedThinking(tagged);
+	assert.deepEqual(display.content.filter(p => p.type === "text").map(p => p.text), ["answer", "tail"]);
+	assert.deepEqual(tagged, before);
+});
+
+test("codemode shows executed topics once, omits failed calls and resets on branch changes", async () => {
+	const t = await load("tools");
+	const ctx = context({ toolCallId: "parent" });
+	const call = { parentToolCallId: "parent", toolCallId: "parent/1", toolName: "update_topic", args: { summary: "已确认进度" } };
+	const renderer = t.resolve("codemode");
+	const render = () => plain(renderer.renderCall({ code: "if(false) tools.update_topic({summary:'unused'});" }, theme, ctx).render(80));
+	await t.emit("tool_execution_start", call);
+	assert.doesNotMatch(render(), /▎/);
+	await t.emit("tool_execution_end", { ...call, isError: true });
+	assert.doesNotMatch(render(), /▎/);
+	await t.emit("tool_execution_start", { ...call, toolCallId: "parent/2" });
+	await t.emit("tool_execution_end", { ...call, toolCallId: "parent/2", isError: false });
+	assert.match(render(), /▎ 已确认进度/);
+	const calls = [
+		{ name: "update_topic", status: "ok", args: JSON.stringify(call.args) },
+		{ name: "update_topic", status: "cancelled", args: { summary: "已取消" } },
+		{ name: "update_topic", status: "error", args: { summary: "已失败" } },
+	];
+	renderer.renderResult({ ...result("ok"), details: { calls } }, { expanded: false }, theme, ctx);
+	assert.equal(render().match(/已确认进度/g)?.length, 1);
+	assert.doesNotMatch(render(), /已取消|已失败|unused/);
+	await t.emit("session_tree", {}, { hasUI: false, sessionManager: { getBranch: () => [] } });
+	assert.doesNotMatch(render(), /▎|已确认进度/);
+});
+test("codemode renders nested update_topic banners above the collapsed row and isolates nested bash calls from top-level groups", async () => {
+	const t = await load("tools");
+	const branch = [
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [{
+					type: "toolCall",
+					id: "cm-1",
+					name: "codemode",
+					arguments: {
+						code: "const j=await Promise.allSettled([tools.update_topic({summary:'电脑已通过 USB 连上手机，接下来查是哪一步触发了重启。'}),tools.bash({command:'adb logcat'})]);",
+					},
+				}],
+			},
+		},
+		{
+			type: "message",
+			message: {
+				role: "toolResult",
+				toolCallId: "cm-1",
+				toolName: "codemode",
+				content: [{ type: "text", text: "Script completed\nWall time 0.5 seconds\nOutput:\nok" }],
+				details: {
+					calls: [
+						{ id: "cm-1/1", name: "update_topic", args: "{\"summary\":\"电脑已通过 USB 连上手机，接下来查是哪一步触发了重启。\"}", status: "ok" },
+						{ id: "cm-1/2", name: "bash", args: "{\"command\":\"adb logcat\"}", status: "ok" },
+					],
+				},
+			},
+		},
+	];
+	await t.emit("session_start", {}, { hasUI: false, sessionManager: { getBranch: () => branch } });
+	const renderer = t.resolve("codemode");
+	const rendered = plain(renderer.renderCall(branch[0].message.content[0].arguments, theme, context({ toolCallId: "cm-1" })).render(100));
+	assert.match(rendered, /▎ 电脑已通过 USB 连上手机，接下来查是哪一步触发了重启。\n\n● codemode const j=await Promise\.allSettled\(\[tools\.bash/);
+	assert.ok(!rendered.includes("tools.update_topic"), "collapsed codemode line should not repeat tools.update_topic");
+
+	// Live nested bash call inside codemode must NOT hijack the next top-level bash row
+	await t.emit("agent_start");
+	await t.emit("tool_execution_start", { toolCallId: "cm-2", toolName: "codemode", args: { code: "await tools.bash({command:'echo hi'})" } });
+	await t.emit("tool_execution_start", { toolCallId: "cm-2/1", parentToolCallId: "cm-2", toolName: "bash", args: { command: "echo hi" } });
+	await t.emit("tool_execution_end", { toolCallId: "cm-2/1", parentToolCallId: "cm-2", isError: false });
+	await t.emit("tool_execution_end", { toolCallId: "cm-2", isError: false });
+	await t.emit("tool_execution_start", { toolCallId: "top-bash", toolName: "bash", args: { command: "adb devices" } });
+	await t.emit("tool_execution_end", { toolCallId: "top-bash", isError: false });
+	const bashRenderer = t.resolve("bash");
+	const topBash = plain(bashRenderer.renderCall({ command: "adb devices" }, theme, context({ toolCallId: "top-bash" })).render(80));
+	assert.match(topBash, /● \$ adb devices/);
+	await t.emit("agent_end");
 });
