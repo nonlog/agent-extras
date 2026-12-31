@@ -23,6 +23,7 @@ pi install git:github.com/nonlog/agent-extras
 - Pasted image paths appear as `[Image #1]`, `[Image #2]`, etc., in the editor and user transcript; submission keeps the original paths.
 - A short instruction to the model to change files with Pi's edit and write tools instead of shell commands like `sed -i`, so you see the changes as diffs.
 
+- Host-routed `agent://`, `proc://` and `cfg://` writes stay out of the file-diff renderer, including when Windows normalizes URI separators. Pi's built-in filesystem `write` tool does not send cross-session messages by itself; the extension preserves a host-provided message renderer when available.
 ## Local patches
 
 Four changes on top of upstream `0.1.2`, each fixing a conflict with [`pi-open-tui`](https://github.com/OldSuns/pi-open-tui) or [`@robhowley/pi-spinner-verbs`](https://www.npmjs.com/package/@robhowley/pi-spinner-verbs).

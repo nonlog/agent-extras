@@ -58,6 +58,7 @@ const FG_RESET = "\x1b[39m";
 
 type Kind = "bash" | "read" | "search" | "list";
 const KIND_OF: Record<string, Kind> = { bash: "bash", read: "read", grep: "search", find: "search", ls: "list" };
+const HOST_URL_PATH = /^(?:agent|proc|cfg):[\\/]{1,2}/i;
 const VERBS: Record<Kind, [done: string, running: string, one: string, many: string]> = {
 	bash: ["Ran", "Running", "shell command", "shell commands"],
 	read: ["Read", "Reading", "file", "files"],
@@ -623,6 +624,26 @@ export default function (pi: ExtensionAPI) {
 	});
 	// Keep specialized UIs (questions, subagents, etc.); only replace Pi's generic fallback.
 	pi.registerToolRenderer((toolName, next) => {
+		if (toolName === "write") {
+			const existing = next();
+			return {
+				renderShell: "self",
+				renderCall(args, theme, context) {
+					const target = String(args?.path ?? args?.file_path ?? "");
+					return HOST_URL_PATH.test(target) && existing?.renderCall
+						? existing.renderCall(args, theme, context)
+						: renderers.write.renderCall(args, theme, context);
+				},
+				renderResult(result, options, theme, context) {
+					const target = String(context.args?.path ?? context.args?.file_path ?? "");
+					const details = (result as Result).details;
+					const touchesNoFiles = details && typeof details === "object" && "touchesNoFiles" in details && details.touchesNoFiles === true;
+					return (HOST_URL_PATH.test(target) || touchesNoFiles) && existing?.renderResult
+						? existing.renderResult(result, options, theme, context)
+						: renderers.write.renderResult(result, options, theme, context);
+				},
+			};
+		}
 		if (renderers[toolName]) return renderers[toolName];
 		const existing = next();
 		if (toolName === "codemode") return genericTool(toolName, existing);

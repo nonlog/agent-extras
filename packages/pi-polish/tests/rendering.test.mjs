@@ -85,10 +85,26 @@ test("codemode stays compact despite its custom renderer and preserves expanded 
 	assert.match(plain(renderer.renderResult(result("raw result"), { expanded: true }, theme, context({ expanded: true })).render(80)), /expanded inner tools/);
 });
 
-test("specialized interactive renderers remain authoritative", () => {
-	const base = { renderCall: () => ({ render: () => ["questionnaire"], invalidate() {} }) };
-	assert.equal(tools.resolve("questionnaire", base), base);
-});
+	test("specialized interactive renderers remain authoritative", () => {
+		const base = { renderCall: () => ({ render: () => ["questionnaire"], invalidate() {} }) };
+		assert.equal(tools.resolve("questionnaire", base), base);
+	});
+
+	test("agent, proc and cfg writes retain their native message and receipt renderer", () => {
+		const { Text } = hostRequire("@earendil-works/pi-tui");
+		const calls = [];
+		const base = {
+			renderCall: (args) => { calls.push(["call", args.path]); return new Text(`native ${args.path}`, 0, 0); },
+			renderResult: (_result, _options, _theme, ctx) => { calls.push(["result", ctx.args.path]); return new Text("native receipt", 0, 0); },
+		};
+		const renderer = tools.resolve("write", base);
+		for (const path of ["agent://peers", "agent:\\5856", "proc://job-1/kill", "proc:\\job-1\\kill", "cfg://ui/theme", "cfg:\\ui\\theme"]) {
+			assert.match(plain(renderer.renderCall({ path, content: "message body" }, theme, context()).render(80)), /^native /u);
+			assert.match(plain(renderer.renderResult(result("Delivered"), { expanded: false }, theme, context({ args: { path } })).render(80)), /native receipt/u);
+		}
+		assert.equal(calls.length, 12);
+		assert.match(plain(renderer.renderCall({ path: "ordinary.txt", content: "file contents" }, theme, context()).render(80)), /Write ordinary\.txt/u);
+	});
 
 test("collapsed generic tools still show errors", () => {
 	const renderer = tools.resolve("ctx_execute");
