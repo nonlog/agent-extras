@@ -1,5 +1,5 @@
 // Registers a lightweight `update_topic(summary)` Codex-style commentary tool
-// plus silent-turn (every 6 rounds) and plain-prose nudges so all models emit
+// plus silent-turn (every 12 rounds) and plain-prose nudges so all models emit
 // sparse, phase-level progress updates via `update_topic` without chattering.
 // Dual-host compatible with both Pi TUI / Tern and Oh My Pi (OMP).
 
@@ -75,10 +75,10 @@ function wrapTextWithAnsi(text: string, maxCols: number): string[] {
   return out.length > 0 ? out : [""]
 }
 
-const SILENT_TURNS_BEFORE_NUDGE = 6
+const SILENT_TURNS_BEFORE_NUDGE = 12
 
 const SILENT_NUDGE_TEXT =
-  "\n[Progress reminder: You have run 6 consecutive silent tool rounds. " +
+  "\n[Progress reminder: You have run 12 consecutive silent tool rounds. " +
   "If you have a concrete finding or are starting a new phase, call update_topic({ summary }) " +
   "with ONE crisp sentence in the user's language (never plain assistant text).]"
 

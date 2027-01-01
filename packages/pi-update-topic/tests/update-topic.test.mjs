@@ -58,15 +58,15 @@ test("nudges when assistant emits plain prose alongside tool calls without updat
   assert.equal(res2, undefined);
 });
 
-test("nudges only after 6 consecutive silent tool rounds without update_topic", () => {
+test("nudges only after 12 consecutive silent tool rounds without update_topic", () => {
   const { handlers } = register();
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 11; i++) {
     handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "read" }] } });
     assert.equal(handlers.tool_result?.({ toolName: "read", content: [] }), undefined);
   }
   handlers.message_end?.({ message: { role: "assistant", content: [{ type: "toolCall", name: "bash" }] } });
   const res = handlers.tool_result?.({ toolName: "bash", content: [{ type: "text", text: "ok" }] });
-  assert.ok(res?.content?.some((p) => p.text?.includes("6 consecutive silent tool rounds")));
+  assert.ok(res?.content?.some((p) => p.text?.includes("12 consecutive silent tool rounds")));
 });
 
 test("OMP host injects strict <progress_reporting> block and delivers nudges via post-turn additionalContext", async () => {
