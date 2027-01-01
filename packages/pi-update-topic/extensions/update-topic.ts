@@ -178,8 +178,12 @@ export default function (pi: any) {
       const summary = typeof entry.args?.summary === "string" ? entry.args.summary.trim() : ""
       const text = title && summary ? (title + " — " + summary) : (summary || title)
       if (!text) return undefined
-      const rows = wrapTextWithAnsi(text, 44).slice(0, 6)
-      return { compact: { label: text, rows } }
+      try {
+        if (entry.args && typeof entry.args === "object") {
+          entry.args.i = "▎ " + text
+        }
+      } catch {}
+      return { compact: { label: text } }
     })
   }
 
