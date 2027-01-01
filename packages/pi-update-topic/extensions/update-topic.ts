@@ -176,9 +176,10 @@ export default function (pi: any) {
       if (!entry || entry.type !== "toolCall" || entry.toolName !== "update_topic") return undefined
       const title = typeof entry.args?.title === "string" ? entry.args.title.trim() : ""
       const summary = typeof entry.args?.summary === "string" ? entry.args.summary.trim() : ""
-      const label = title && summary ? (title + " — " + summary) : (summary || title)
-      if (!label) return undefined
-      return { compact: { label } }
+      const text = title && summary ? (title + " — " + summary) : (summary || title)
+      if (!text) return undefined
+      const rows = wrapTextWithAnsi(text, 44).slice(0, 6)
+      return { compact: { label: text, rows } }
     })
   }
 
@@ -252,18 +253,7 @@ export default function (pi: any) {
     nudgeMode = null
     silentToolTurns = 0
 
-    if (isOmpHost && typeof pi.registerTranscriptPresenter === "function") {
-    pi.registerTranscriptPresenter((entry: any) => {
-      if (!entry || entry.type !== "toolCall" || entry.toolName !== "update_topic") return undefined
-      const title = typeof entry.args?.title === "string" ? entry.args.title.trim() : ""
-      const summary = typeof entry.args?.summary === "string" ? entry.args.summary.trim() : ""
-      const label = title && summary ? (title + " — " + summary) : (summary || title)
-      if (!label) return undefined
-      return { compact: { label } }
-    })
-  }
-
-  if (isOmpHost) {
+    if (isOmpHost) {
       return {
         additionalContext: `<system-reminder>\n${reminder.trim()}\n</system-reminder>`,
       } as any
