@@ -17,6 +17,7 @@ import {
 	renderClaudeDiffRows,
 } from "../extensions/diff.ts";
 import ompPolishFooter from "../extensions/footer.ts";
+import { hydrateModelMetrics, indexModelMetricsFromRows, loadCachedModelMetrics } from "../extensions/model-metrics.ts";
 import {
 	ACTIVE_SESSION_KEY,
 	FOOTER_WAKE_KEY,
@@ -824,5 +825,31 @@ describe("omp-polish painters & chrome helpers", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	test("hydrates custom model int/tps metrics from cached model_cache rows for Frontier chart", () => {
+		const idx = indexModelMetricsFromRows([
+			{
+				models: JSON.stringify([
+					{ id: "google/gemini-4-neon", int: 62, tps: 101 },
+					{ id: "deepseek/deepseek-v4.1-flash", int: 32, tps: 260 },
+					{ id: "gpt-6.3-astra", int: 61, tps: 45 },
+				]),
+			},
+		]);
+		const customModels: any[] = [
+			{ provider: "Gemini", id: "gemini-4-neon" },
+			{ provider: "DeepSeek", id: "deepseek-v4.1-flash" },
+			{ provider: "GPT", id: "gpt-6.3-astra", int: 99 },
+		];
+		const count = hydrateModelMetrics(customModels, idx);
+		expect(count).toBe(3);
+		expect(customModels[0].int).toBe(62);
+		expect(customModels[0].tps).toBe(101);
+		expect(customModels[1].int).toBe(32);
+		expect(customModels[1].tps).toBe(260);
+		// Preserves existing int while filling missing tps
+		expect(customModels[2].int).toBe(99);
+		expect(customModels[2].tps).toBe(45);
 	});
 });

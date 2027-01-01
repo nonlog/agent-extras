@@ -12,6 +12,7 @@ import {
 	WORKING_STATE_KEY,
 	type WorkingStateSnapshot,
 } from "./painters.js";
+import { installModelMetricsHydration } from "./model-metrics.js";
 import { cleanAssistantTextForDisplay, registerThinking } from "./thinking.js";
 
 const SPINNER_VERB = Symbol.for("pi-spinner-verbs.verb");
@@ -365,6 +366,7 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		void installModelMetricsHydration((ctx as any)?.modelRegistry);
 		if (!ctx.hasUI) return;
 		if (process.env.OMP_POLISH_COMPOSER !== "0") {
 			ctx.ui.composer?.setShape("omp-polish");
