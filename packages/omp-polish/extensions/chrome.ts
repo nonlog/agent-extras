@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { ComposerChromeContext, ComposerShape, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import {
 	formatTokensCompact,
+	IMPLICIT_TOPIC_PREFIX,
 	installClaudePainters,
 	isClaudePaintersInstalled,
 	REPLY_MARKER,
@@ -242,6 +243,11 @@ export function replaceWorkingLeadWithSpinner(row: string, spinner: string): str
 	return `${spinner} ${row}`;
 }
 
+export function isToolTurnAssistantMessage(message: any): boolean {
+	if (!message || message.role !== "assistant" || !Array.isArray(message.content)) return false;
+	return message.content.some((part: any) => part?.type === "toolCall");
+}
+
 export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLISH_CONFIG) {
 	pi.setLabel("omp-polish: chrome");
 	pi.registerComposerShape(polishComposerShape);
@@ -253,8 +259,12 @@ export default function ompPolishChrome(pi: ExtensionAPI, configPath = OMP_POLIS
 		const cleaned = cleanAssistantTextForDisplay(context);
 		const effective = cleaned !== undefined ? cleaned : context.text;
 		if (!effective || !effective.trim()) return cleaned === "" ? "" : undefined;
-		// When terminal role painters are active (non-Tern), paintClaudeAssistant draws ● in a 2-col gutter.
+		// When terminal role painters are active (non-Tern), paintClaudeAssistant draws ● in a 2-col gutter,
+		// and renders any leaked plain text from tool-calling turns as a Claude topic callout band.
 		if (isClaudePaintersInstalled() && !isTernHost()) {
+			if (isToolTurnAssistantMessage(context?.message)) {
+				return `${IMPLICIT_TOPIC_PREFIX}${effective.trim()}`;
+			}
 			return cleaned;
 		}
 		const formatted = formatClaudeAssistantText(effective);

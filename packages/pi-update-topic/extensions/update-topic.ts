@@ -108,6 +108,27 @@ const TOPIC_PARAMETERS = {
   required: ["summary"],
 } as const
 
+export function stripToolTurnProseFromMessages(messages: any): any[] | undefined {
+  if (!Array.isArray(messages) || messages.length === 0) return undefined
+  let changed = false
+  const next = messages.map((msg: any) => {
+    if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) return msg
+    let hasToolCall = false
+    let hasText = false
+    for (const part of msg.content) {
+      if (!part || typeof part !== "object") continue
+      if (part.type === "toolCall") hasToolCall = true
+      else if (part.type === "text" && typeof part.text === "string" && part.text.trim()) hasText = true
+    }
+    if (!hasToolCall || !hasText) return msg
+    const filtered = msg.content.filter((part: any) => part?.type !== "text")
+    if (filtered.length === msg.content.length) return msg
+    changed = true
+    return { ...msg, content: filtered }
+  })
+  return changed ? next : undefined
+}
+
 export default function (pi: any) {
   const isOmpHost = typeof pi?.pi?.getAgentDir === "function" || typeof pi?.registerTranscriptPresenter === "function"
   if (isOmpHost) pi.setLabel?.("pi-update-topic")
@@ -204,6 +225,13 @@ export default function (pi: any) {
   pi.on("agent_start", () => {
     silentToolTurns = 0
     nudgeMode = null
+  })
+
+  // Strip leaked plain assistant text from prior tool-calling turns before the
+  // next LLM request so fast models do not self-imitate earlier violations.
+  pi.on("context", (event: any) => {
+    const cleaned = stripToolTurnProseFromMessages(event?.messages)
+    return cleaned ? { messages: cleaned } : undefined
   })
 
   pi.on("message_end", (event: any) => {

@@ -22,6 +22,7 @@ export const REPLY_MARKER = "●";
 export const PROMPT_MARKER = "❯";
 export const RESULT_BRANCH = "⎿";
 export const TOPIC_BAR = "▍";
+export const IMPLICIT_TOPIC_PREFIX = "\u200b\u2063omp-polish:topic\u2063";
 export const WORKING_STATE_KEY = Symbol.for("omp-polish.working.state");
 export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
@@ -1247,6 +1248,22 @@ export async function installClaudePainters(): Promise<boolean> {
 					}
 				} else if (child.kind === "md") {
 					let rawProse = String(cTerm.source ?? cProps.text ?? "");
+					if (rawProse.startsWith(IMPLICIT_TOPIC_PREFIX)) {
+						const topicSummary = rawProse.slice(IMPLICIT_TOPIC_PREFIX.length).trim();
+						if (!topicSummary) continue;
+						if (afterFigure) rows.push("");
+						afterFigure = false;
+						const topicRows = buildClaudeTopicRows([{ title: "", summary: topicSummary }], theme, cx.width, {
+							wrapFn: wrap,
+							padToFn: padTo,
+							visWidthFn: visibleWidth,
+						});
+						if (topicRows.length > 0) {
+							pushStreamed(topicRows, 0, cProps.stream === true);
+							rendered = true;
+						}
+						continue;
+					}
 					rawProse = rawProse.replace(/^●(?: |\n\n)/, "");
 					if (!rawProse.trim()) continue;
 

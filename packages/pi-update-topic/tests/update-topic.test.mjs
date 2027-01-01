@@ -97,3 +97,35 @@ test("OMP host injects strict <progress_reporting> block and delivers nudges via
   const tr2 = handlers.tool_result?.({ toolName: "read", content: [{ type: "text", text: "read-out" }] });
   assert.equal(tr2, undefined);
 });
+
+test("context hook strips leaked plain prose from prior tool-calling assistant turns without touching final replies", () => {
+  const { handlers } = register(true);
+  const cleanMessages = [
+    { role: "user", content: [{ type: "text", text: "hi" }] },
+    { role: "assistant", content: [{ type: "thinking", thinking: "plan" }, { type: "toolCall", name: "eval" }] },
+    { role: "assistant", content: [{ type: "text", text: "Final answer." }] },
+  ];
+  assert.equal(handlers.context?.({ messages: cleanMessages }), undefined);
+
+  const leakyMessages = [
+    { role: "user", content: [{ type: "text", text: "check icons" }] },
+    {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "checking" },
+        { type: "text", text: "找到了社区主流图标库，正在核对。" },
+        { type: "toolCall", name: "ctx_execute" },
+      ],
+    },
+    { role: "assistant", content: [{ type: "text", text: "全部完成。" }] },
+  ];
+  const res = handlers.context?.({ messages: leakyMessages });
+  assert.ok(res?.messages);
+  assert.deepEqual(
+    res.messages[1].content.map((p) => p.type),
+    ["thinking", "toolCall"],
+  );
+  assert.equal(res.messages[2].content[0].text, "全部完成。");
+  // Original array is not mutated in place
+  assert.equal(leakyMessages[1].content.length, 3);
+});

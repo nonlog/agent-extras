@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ompPolishChrome, {
 	formatClaudeAssistantText,
+	isToolTurnAssistantMessage,
 	listSpinnerVerbPacks,
 	replaceWorkingLeadWithSpinner,
 	resolveSpinnerVerbs,
@@ -754,6 +755,18 @@ describe("omp-polish painters & chrome helpers", () => {
 			expect(listSpinnerVerbPacks()).toContain("breaking-bad");
 			expect(resolveSpinnerVerbs("breaking-bad").verbs).toContain("Knocking");
 			expect(formatClaudeAssistantText("Hello")).toBe("● Hello");
+			expect(
+				isToolTurnAssistantMessage({
+					role: "assistant",
+					content: [{ type: "text", text: "Checking" }, { type: "toolCall", name: "eval" }],
+				}),
+			).toBe(true);
+			expect(
+				isToolTurnAssistantMessage({
+					role: "assistant",
+					content: [{ type: "text", text: "Done" }],
+				}),
+			).toBe(false);
 
 			let widgetFactory: any;
 			const ctx = {
