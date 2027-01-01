@@ -122,7 +122,7 @@ export default function (pi: any) {
     description:
       "The ONLY allowed way to share intermediate progress updates during tool-calling turns. " +
       "Call update_topic({ summary }) with 1 crisp sentence in the user's language on phase transitions (root cause confirmed, starting edits, entering verification, or a blocker; roughly every 4-6 tool turns). " +
-      "Never output plain assistant progress text alongside tool calls; reserve plain text strictly for the final answer or user-facing questions.",
+      "If an intent (i) parameter is provided, write i in the same user language matching summary. Never output plain assistant progress text alongside tool calls; reserve plain text strictly for the final answer or user-facing questions.",
     promptSnippet:
       "ONLY allowed channel for intermediate progress ({summary}, 1 sentence in user's language on phase shifts; zero plain text in tool turns).",
     promptGuidelines: [
