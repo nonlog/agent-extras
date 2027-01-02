@@ -8,6 +8,7 @@ import {
 	IMPLICIT_TOPIC_PREFIX,
 	installClaudePainters,
 	isClaudePaintersInstalled,
+	isNativeTspHost,
 	REPLY_MARKER,
 	WORKING_STATE_KEY,
 	type WorkingStateSnapshot,
@@ -179,13 +180,7 @@ export function formatClaudeAssistantText(text: string): string | undefined {
 }
 
 function isTernHost(): boolean {
-	return Boolean(
-		process.env.TERN_PANE ||
-			process.env.TERN_PANE_SOCKET ||
-			process.env.TERN_SESSION ||
-			process.env.TERN_PANE_ID ||
-			process.env.TERM_PROGRAM === "Tern",
-	);
+	return isNativeTspHost();
 }
 
 function toolPhase(name: string, args: any): string {

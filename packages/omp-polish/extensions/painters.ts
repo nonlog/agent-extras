@@ -28,6 +28,8 @@ export const FILE_DIFF_STORE_KEY = Symbol.for("omp-polish.tools.file-diffs");
 export const CODEMODE_TOPICS_KEY = Symbol.for("omp-polish.tools.codemode-topics");
 export const TOPIC_ENTRIES_KEY = Symbol.for("omp-polish.tools.topic-entries");
 export const FOOTER_WAKE_KEY = Symbol.for("omp-polish.footer.wake");
+export const FOOTER_SYNC_KEY = Symbol.for("omp-polish.footer.sync");
+export const NATIVE_TSP_HOST_KEY = Symbol.for("omp-polish.host.native-tsp");
 export const ACTIVE_SESSION_KEY = Symbol.for("omp-polish.active-session");
 const PAINTERS_INSTALLED_KEY = Symbol.for("omp-polish.painters.installed.v13");
 const TRANSCRIPT_SPACING_PATCHED_KEY = Symbol.for("omp-polish.transcript.spacing.v1");
@@ -139,6 +141,17 @@ export function formatTokensCompact(n: number): string {
 
 export function isClaudePaintersInstalled(): boolean {
 	return Boolean((globalThis as any)[PAINTERS_INSTALLED_KEY]);
+}
+
+export function isNativeTspHost(): boolean {
+	return Boolean(
+		(globalThis as any)[NATIVE_TSP_HOST_KEY] ||
+			process.env.TERN_PANE ||
+			process.env.TERN_PANE_SOCKET ||
+			process.env.TERN_SESSION ||
+			process.env.TERN_PANE_ID ||
+			process.env.TERM_PROGRAM === "Tern",
+	);
 }
 
 function shortPathFrom(rawPath: unknown, cwd = process.cwd()): string {
@@ -917,6 +930,10 @@ export async function installClaudePainters(): Promise<boolean> {
 		if (InteractiveMode?.prototype && !InteractiveMode.prototype[INTERACTIVE_MODE_PATCHED_KEY]) {
 			const captureSession = (inst: any) => {
 				keepAgentMessages(inst.eventController);
+				if (inst?.shell?.host?.native && !(globalThis as any)[NATIVE_TSP_HOST_KEY]) {
+					(globalThis as any)[NATIVE_TSP_HOST_KEY] = true;
+					try { (globalThis as any)[FOOTER_SYNC_KEY]?.(); } catch {}
+				}
 				const sess = inst?.viewSession ?? inst?.session;
 				if (sess && typeof sess === "object") {
 					(globalThis as any)[ACTIVE_SESSION_KEY] = sess;

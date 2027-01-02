@@ -20,8 +20,10 @@ import ompPolishFooter from "../extensions/footer.ts";
 import { hydrateModelMetrics, indexModelMetricsFromRows, loadCachedModelMetrics } from "../extensions/model-metrics.ts";
 import {
 	ACTIVE_SESSION_KEY,
+	FOOTER_SYNC_KEY,
 	FOOTER_WAKE_KEY,
 	FILE_DIFF_STORE_KEY,
+	NATIVE_TSP_HOST_KEY,
 	SUBAGENT_LEAD_RGB,
 	buildAssistantRequestRows,
 	buildClaudeSubagentsHudRows,
@@ -33,6 +35,7 @@ import {
 	extractMutationDiffFromArgs,
 	extractMutationPathFromArgs,
 	indentAssistantProseRows,
+	isNativeTspHost,
 	patchTranscriptInstanceForClaudeSpacing,
 } from "../extensions/painters.ts";
 import {
@@ -819,6 +822,14 @@ describe("omp-polish painters & chrome helpers", () => {
 			expect(autoLine).toContain("auto");
 			expect(autoLine).toContain("high");
 			delete (globalThis as any)[ACTIVE_SESSION_KEY];
+
+			// Verify native TSP host signal (e.g. elevated `sudo pwsh` inside Tern with stripped TERN_* env vars)
+			// immediately hides the TUI footer widget via FOOTER_SYNC_KEY
+			(globalThis as any)[NATIVE_TSP_HOST_KEY] = true;
+			expect(isNativeTspHost()).toBe(true);
+			(globalThis as any)[FOOTER_SYNC_KEY]?.();
+			expect(widgetFactory).toBeUndefined();
+			delete (globalThis as any)[NATIVE_TSP_HOST_KEY];
 
 			view2.dispose();
 			await h.emit("session_shutdown", {}, ctx);

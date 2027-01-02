@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionUiHost } from "@oh-my-pi/pi-coding-agent";
-import { ACTIVE_SESSION_KEY, FOOTER_WAKE_KEY } from "./painters.js";
+import { ACTIVE_SESSION_KEY, FOOTER_SYNC_KEY, FOOTER_WAKE_KEY, isNativeTspHost } from "./painters.js";
 
 function visibleWidth(text: string): number {
 	if (typeof Bun !== "undefined" && typeof Bun.stringWidth === "function") {
@@ -288,13 +288,7 @@ function saveFooterMode(path: string, mode: FooterMode): void {
 }
 
 function isTernHost(): boolean {
-	return Boolean(
-		process.env.TERN_PANE ||
-			process.env.TERN_PANE_SOCKET ||
-			process.env.TERN_SESSION ||
-			process.env.TERN_PANE_ID ||
-			process.env.TERM_PROGRAM === "Tern",
-	);
+	return isNativeTspHost();
 }
 
 export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
@@ -507,7 +501,12 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		activeHost?.requestRender();
 	});
 	const wakeIfChanged = () => {
-		if (!activeCtx || !activeHost || wakeScheduled) return;
+		if (!activeCtx) return;
+		if (!shouldShow()) {
+			syncWidget(activeCtx);
+			return;
+		}
+		if (!activeHost || wakeScheduled) return;
 		const sig = computeSig();
 		if (!sig || sig === lastRenderedSig || sig === lastNotifiedSig) return;
 		lastNotifiedSig = sig;
@@ -517,7 +516,11 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 			activeHost?.requestRender();
 		});
 	};
+	const syncFromHost = () => {
+		if (activeCtx) syncWidget(activeCtx);
+	};
 	(globalThis as any)[FOOTER_WAKE_KEY] = wakeIfChanged;
+	(globalThis as any)[FOOTER_SYNC_KEY] = syncFromHost;
 
 	pi.on("model_select" as any, async (_event: any, ctx: ExtensionContext) => {
 		activeCtx = ctx;
@@ -531,6 +534,9 @@ export default function ompPolishFooter(pi: ExtensionAPI, configPath?: string) {
 		clearWatchTimer();
 		if ((globalThis as any)[FOOTER_WAKE_KEY] === wakeIfChanged) {
 			delete (globalThis as any)[FOOTER_WAKE_KEY];
+		}
+		if ((globalThis as any)[FOOTER_SYNC_KEY] === syncFromHost) {
+			delete (globalThis as any)[FOOTER_SYNC_KEY];
 		}
 		activeHost = undefined;
 		activeCtx = undefined;
