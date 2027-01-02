@@ -17,6 +17,7 @@ function register(isOmp = false) {
 test("registers update_topic, updates status, renders cleanly, and clears on agent_end", async () => {
   const { registered, handlers } = register();
   assert.equal(registered?.name, "update_topic");
+  assert.equal(registered?.intent, "omit");
   assert.equal(registered?.renderShell, "self");
 
   let lastStatus = null;
